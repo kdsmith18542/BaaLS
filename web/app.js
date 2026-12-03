@@ -10,8 +10,8 @@ const defaults = {
   api: isLocal ? "http://127.0.0.1:18080" : window.location.origin,
   ws: isLocal ? "ws://127.0.0.1:18081" : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
   chrono: "https://chrono.baals.network", // live: chrononode-api :18100 behind Caddy
-  resurge: "https://resurge.baals.network", // PARKED: TLS handshake fails, see above
-  canvas: "https://canvas.baals.network", // PARKED: TLS handshake fails, see above
+  resurge: "https://resurge.baals.network", // live: static export behind Caddy
+  canvas: "https://canvas.baals.network", // parked placeholder (web build pending)
 };
 const STORAGE_KEY = "baals-cfg-v2";
 const ORACLE_CHAIN_CANDIDATES = ["bitcoin", "bitcoin-light", "dogecoin", "litecoin", "ethereum"];
@@ -162,9 +162,12 @@ function setUnifiedResult(html = "") {
 }
 
 async function probeUrl(url) {
+  // Cross-origin reachability probe. no-cors avoids a console CORS error and an
+  // opaque response still resolves on a successful network fetch, so resolve=true
+  // means "host is reachable", not "content is readable".
   try {
-    const r = await fetch(url, { method: "GET" });
-    return r.ok;
+    await fetch(url, { method: "HEAD", mode: "no-cors", cache: "no-store" });
+    return true;
   } catch {
     return false;
   }
