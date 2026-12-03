@@ -113,7 +113,7 @@ fn encode_submit_legacy_claim(
     } else {
         60
     };
-    let dormancy_seconds = blocks * block_time;
+    let dormancy_seconds = blocks.saturating_mul(block_time);
     let mut dormancy_slot = [0u8; 32];
     dormancy_slot[24..].copy_from_slice(&dormancy_seconds.to_be_bytes());
 
@@ -254,7 +254,7 @@ fn encode_submit_zk_dormancy(
     } else {
         60
     };
-    let dormancy_seconds = blocks * block_time;
+    let dormancy_seconds = blocks.saturating_mul(block_time);
     let mut dormancy_slot = [0u8; 32];
     dormancy_slot[24..].copy_from_slice(&dormancy_seconds.to_be_bytes());
 
@@ -510,7 +510,7 @@ fn get_nonce(rpc_url: &str, address: &str) -> Result<u64, Box<dyn std::error::Er
     let result = rpc_call(
         rpc_url,
         "eth_getTransactionCount",
-        serde_json::json!([address, "latest"]),
+        serde_json::json!([address, "pending"]),
     )?;
     let hex_str = result.as_str().ok_or("nonce not a string")?;
     let n = u64::from_str_radix(hex_str.trim_start_matches("0x"), 16)?;
@@ -643,6 +643,22 @@ impl EVMSubmitter {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let oracle_ns = ContractId::from_bytes(&crate::oracle::oracle_namespace_id());
 
+        fn persist_attestation(
+            storage: &dyn Storage,
+            oracle_ns: &ContractId,
+            chain_id: &str,
+            address: &str,
+            attestation: &OracleAttestation,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let key = crate::oracle::attestation_storage_key(chain_id, address);
+            storage.contract_storage_write(
+                oracle_ns,
+                &key,
+                &serde_json::to_vec(attestation)?,
+            )?;
+            Ok(())
+        }
+
         let chains_raw =
             storage.contract_storage_read(&oracle_ns, &crate::oracle::chains_storage_key())?;
         let chain_ids: Vec<String> = chains_raw
@@ -686,10 +702,43 @@ impl EVMSubmitter {
                     None => continue,
                 };
 
+                // If a tx was already submitted (persisted in attestation), check receipt before retrying.
+                if let Some(ref existing_tx) = attestation.evm_tx_hash {
+                    if let Some(success) = check_tx_success(&self.config.evm_rpc, existing_tx) {
+                        let status = if success { "confirmed" } else { "failed" };
+                        let mut updated = attestation.clone();
+                        updated.status = status.to_string();
+                        persist_attestation(
+                            storage,
+                            &oracle_ns,
+                            &chain_id,
+                            &address,
+                            &updated,
+                        )?;
+                        let confirmed_state = SubmissionState {
+                            evm_tx_hash: Some(existing_tx.clone()),
+                            status: status.to_string(),
+                            ..state.clone()
+                        };
+                        states.insert(state_key, confirmed_state);
+                        continue;
+                    }
+                    // Receipt not yet available — skip this poll cycle
+                    continue;
+                }
+
+                if !attestation.proof.meets_dormancy_threshold() {
+                    debug!(
+                        "[EVM] Skipping attestation chain={} addr={}: dormancy threshold not met",
+                        chain_id, address
+                    );
+                    continue;
+                }
+
                 let evm_wallet = match &attestation.proof.evm_wallet {
                     Some(w) => w.clone(),
                     None => {
-                        warn!(
+                        debug!(
                             "[EVM] Skipping attestation chain={} addr={}: no evm_wallet set",
                             chain_id, address
                         );
@@ -713,6 +762,17 @@ impl EVMSubmitter {
                                 "[EVM] Submitted SP1: chain={} addr={} evm={} tx={}",
                                 chain_id, address, evm_wallet, tx_hash
                             );
+                            let mut updated = attestation.clone();
+                            updated.evm_tx_hash = Some(tx_hash.clone());
+                            updated.status = "submitted".to_string();
+                            updated.submitted_at = Some(unix_now());
+                            persist_attestation(
+                                storage,
+                                &oracle_ns,
+                                &chain_id,
+                                &address,
+                                &updated,
+                            )?;
                             SubmissionState {
                                 evm_tx_hash: Some(tx_hash),
                                 status: "pending".to_string(),
@@ -741,6 +801,17 @@ impl EVMSubmitter {
                                 "[EVM] Submitted: chain={} addr={} evm={} tx={}",
                                 chain_id, address, evm_wallet, tx_hash
                             );
+                            let mut updated = attestation.clone();
+                            updated.evm_tx_hash = Some(tx_hash.clone());
+                            updated.status = "submitted".to_string();
+                            updated.submitted_at = Some(unix_now());
+                            persist_attestation(
+                                storage,
+                                &oracle_ns,
+                                &chain_id,
+                                &address,
+                                &updated,
+                            )?;
                             SubmissionState {
                                 evm_tx_hash: Some(tx_hash),
                                 status: "pending".to_string(),
@@ -750,22 +821,35 @@ impl EVMSubmitter {
                             }
                         }
                         Err(e) => {
-                            warn!(
-                                "[EVM] Submit failed (attempt {}): chain={} addr={} err={}",
-                                state.attempts + 1,
-                                chain_id,
-                                address,
-                                e
-                            );
-                            SubmissionState {
-                                status: if state.attempts >= 4 {
-                                    "failed".to_string()
-                                } else {
-                                    "pending".to_string()
-                                },
-                                attempts: state.attempts + 1,
-                                last_attempt_time: unix_now(),
-                                ..state
+                            let err_str = e.to_string();
+                            // nonce too low means a prior tx at this nonce was already accepted —
+                            // treat as a previous submission we lost track of; mark failed so we stop retrying
+                            if err_str.contains("nonce too low") {
+                                warn!(
+                                    "[EVM] Nonce too low for chain={} addr={}: prior tx already submitted. Marking failed.",
+                                    chain_id, address
+                                );
+                                SubmissionState {
+                                    status: "failed".to_string(),
+                                    attempts: 5,
+                                    last_attempt_time: unix_now(),
+                                    ..state
+                                }
+                            } else {
+                                warn!(
+                                    "[EVM] Submit failed (attempt {}): chain={} addr={} err={}",
+                                    state.attempts + 1, chain_id, address, e
+                                );
+                                SubmissionState {
+                                    status: if state.attempts >= 4 {
+                                        "failed".to_string()
+                                    } else {
+                                        "pending".to_string()
+                                    },
+                                    attempts: state.attempts + 1,
+                                    last_attempt_time: unix_now(),
+                                    ..state
+                                }
                             }
                         }
                     }

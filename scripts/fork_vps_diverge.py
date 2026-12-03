@@ -1,9 +1,9 @@
 """Submit tx on VPS to create divergent block 13. Amount=999 to guarantee different hash."""
-import json, time, secrets, struct, hashlib, urllib.request
+import json, time, secrets, struct, hashlib, urllib.request, os
 from nacl.signing import SigningKey
 
 VPS_URL = "http://127.0.0.1:18080"
-VPS_NODE_SK = "afd1fb8ddccc63ca29b2f11f371d9b959e1b07f217788ed04e2d1d18b50e7efd"
+VPS_NODE_SK = os.environ["BAALS_CONSENSUS_KEY_NODE1"]  # never commit plaintext keys
 VPS_NODE_PK = "0a82b7b0d6be0cde841d31fda2a0c9ceff7636c81332bc2ed9cc981f5f537abc"
 ALICE_SK = "aaaa000000000000000000000000000000000000000000000000000000000001"
 ALICE_PK = SigningKey(bytes.fromhex(ALICE_SK)).verify_key.encode().hex()

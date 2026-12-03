@@ -230,6 +230,9 @@ pub trait SyncLayer: Send + Sync {
         vec![]
     }
 
+    /// Re-queue blocks that could not be applied yet.
+    fn requeue_received_blocks(&self, _blocks: Vec<Block>) {}
+
     /// Stop the P2P listener server. Default no-op for NoopSync.
     fn stop_listener(&self) {}
 }
@@ -1088,6 +1091,19 @@ impl CustomSync {
                                 || err_msg.contains("Connection reset") =>
                         {
                             log::debug!("Peer {} closed connection: {}", addr, err_msg);
+                            break;
+                        }
+                        Err(SyncError::NetworkError(err_msg))
+                            if err_msg.contains("close_notify")
+                                || err_msg.contains("UnexpectedEof") =>
+                        {
+                            log::debug!("Peer {} disconnected without TLS close_notify", addr);
+                            break;
+                        }
+                        Err(SyncError::SerializationError(err_msg))
+                            if err_msg.contains("variant index") =>
+                        {
+                            log::debug!("Peer {} sent unrecognized message variant (protocol mismatch?), dropping", addr);
                             break;
                         }
                         Err(SyncError::ConnectionTimeout) => {
@@ -2025,6 +2041,9 @@ impl CustomSync {
                                     log::warn!(
                                         "Dropped incoming blocks: received_blocks queue full"
                                     );
+                                    return Err(SyncError::SynchronizationError(
+                                        "received_blocks queue full".to_string(),
+                                    ));
                                 }
                             }
                             Self::serve_sync_requests(
@@ -2380,6 +2399,31 @@ impl SyncLayer for CustomSync {
         std::mem::take(&mut *recv)
     }
 
+    fn requeue_received_blocks(&self, blocks: Vec<Block>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let mut recv = self.received_blocks.lock().expect("received_blocks mutex poisoned");
+        let available = MAX_RECEIVED_BLOCKS_QUEUE.saturating_sub(recv.len());
+        if available == 0 {
+            log::warn!(
+                "Cannot requeue {} blocks: received_blocks queue full",
+                blocks.len()
+            );
+            return;
+        }
+        let keep = blocks.len().min(available);
+        let start = blocks.len().saturating_sub(keep);
+        recv.extend(blocks[start..].iter().cloned());
+        if keep < blocks.len() {
+            log::warn!(
+                "Requeued {} of {} failed blocks; queue capacity exhausted",
+                keep,
+                blocks.len()
+            );
+        }
+    }
+
     fn remove_peer(&self, addr: &str) -> Result<(), SyncError> {
         let peers = self.known_peers.blocking_read();
         let target: Option<crate::types::PublicKey> =
@@ -2574,7 +2618,20 @@ impl CustomSync {
             Ok(s) => s,
             Err(_) => return Self::quorum_response_reject("failed to load authorized signers"),
         };
-        if !authorized_signers.is_empty() && !authorized_signers.contains(&signer_pk) {
+        let primary_signer = storage_ref
+            .get_storage_metadata("primary_signer")
+            .ok()
+            .flatten()
+            .and_then(|hex_str| hex::decode(hex_str).ok())
+            .filter(|b| b.len() == 32)
+            .and_then(|b| {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&b);
+                PublicKey::from_bytes(&arr).ok()
+            });
+        let is_authorized = authorized_signers.contains(&signer_pk)
+            || primary_signer.map(|pk| pk == signer_pk).unwrap_or(false);
+        if !is_authorized {
             return Self::quorum_response_reject("proposer is not in local authorized signer set");
         }
 
@@ -2928,6 +2985,13 @@ impl SyncLayer for SyncWrapper {
         match self {
             SyncWrapper::Noop(n) => n.poll_received_blocks(),
             SyncWrapper::Custom(c) => c.poll_received_blocks(),
+        }
+    }
+
+    fn requeue_received_blocks(&self, blocks: Vec<Block>) {
+        match self {
+            SyncWrapper::Noop(n) => n.requeue_received_blocks(blocks),
+            SyncWrapper::Custom(c) => c.requeue_received_blocks(blocks),
         }
     }
 }

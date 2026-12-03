@@ -133,6 +133,63 @@ func TestSetBinaryPath_RejectsInvalid(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// NewHTTP pure-HTTP constructor
+// ---------------------------------------------------------------------------
+
+func TestNewHTTP_PureClient(t *testing.T) {
+	c, err := NewHTTP("http://127.0.0.1:18080")
+	if err != nil {
+		t.Fatalf("NewHTTP unexpected error: %v", err)
+	}
+	defer c.Close()
+
+	if !c.httpOnly {
+		t.Error("httpOnly = false, want true")
+	}
+	if c.binPath != "" {
+		t.Errorf("binPath = %q, want empty (no binary dep)", c.binPath)
+	}
+	if got := c.healthURL(); got != "http://127.0.0.1:18080" {
+		t.Errorf("healthURL() = %q, want pinned apiURL", got)
+	}
+	if err := c.Start(); err == nil {
+		t.Error("Start() expected error for HTTP-only client, got nil")
+	}
+	if err := c.Stop(); err != nil {
+		t.Errorf("Stop() = %v, want nil (no-op)", err)
+	}
+}
+
+func TestNewHTTP_RejectsBadURL(t *testing.T) {
+	for _, u := range []string{"", "notaurl", "ftp://x", "  "} {
+		if _, err := NewHTTP(u); err == nil {
+			t.Errorf("NewHTTP(%q) expected error, got nil", u)
+		}
+	}
+}
+
+func TestHTTPOnly_QueriesFailClosedWithoutNode(t *testing.T) {
+	c, err := NewHTTP("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if got := c.GetBlockByHeight(0); got != "" {
+		t.Errorf("GetBlockByHeight = %q, want '' without node", got)
+	}
+	if got := c.GetTransaction(strings.Repeat("ab", 32)); got != "" {
+		t.Errorf("GetTransaction = %q, want '' without node", got)
+	}
+	if got := c.GetAccount(strings.Repeat("ab", 32)); got != "" {
+		t.Errorf("GetAccount = %q, want '' without node", got)
+	}
+	if got := c.ChainStateJSON(); got != "{}" {
+		t.Errorf("ChainStateJSON = %q, want '{}' without node", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // healthURL
 // ---------------------------------------------------------------------------
 
@@ -140,7 +197,7 @@ func TestHealthURL(t *testing.T) {
 	c := newTestClient(t, "")
 	defer c.Close()
 
-	want := "http://127.0.0.1:8080"
+	want := "http://127.0.0.1:18080"
 	if got := c.healthURL(); got != want {
 		t.Errorf("healthURL() = %q, want %q", got, want)
 	}

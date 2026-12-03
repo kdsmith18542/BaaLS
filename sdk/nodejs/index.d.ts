@@ -8,7 +8,7 @@
 declare module '@baals/sdk' {
   export class BaalsClient {
     /** Initialize a BaaLS node with the given data directory. */
-    static new(dataDir: string): Promise<BaalsClient>;
+    static new(dataDir: string, backend?: string): Promise<BaalsClient>;
 
     /** Start block production. */
     start(): Promise<void>;
@@ -42,6 +42,24 @@ declare module '@baals/sdk' {
 
     /** Read-only contract query. */
     queryContract(contractIdHex: string, method: string, payload: Uint8Array): Promise<ContractResult>;
+
+    /** Add a P2P peer by multiaddr/host string. */
+    addPeer(address: string): Promise<void>;
+
+    /** Remove a P2P peer. */
+    removePeer(address: string): Promise<void>;
+
+    /** Trigger a sync round. */
+    triggerSync(): Promise<void>;
+
+    /** List known peers. */
+    knownPeers(): Promise<string[]>;
+
+    /** Shut the SDK node down. */
+    shutdown(): Promise<void>;
+
+    /** Node version string. */
+    version(): Promise<string>;
   }
 
   interface ChainState {

@@ -46,6 +46,18 @@ pub enum ContractCommands {
     },
 }
 
+/// Base URL of the local node API. Honors BAALS_API_URL (full base) or
+/// BAALS_PORT, defaulting to http://127.0.0.1:18080 to match web/app.js.
+fn api_base() -> String {
+    if let Ok(url) = std::env::var("BAALS_API_URL") {
+        if !url.trim().is_empty() {
+            return url.trim_end_matches('/').to_string();
+        }
+    }
+    let port = std::env::var("BAALS_PORT").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(18080);
+    format!("http://127.0.0.1:{}", port)
+}
+
 fn parse_contract_args(
     raw_args: Option<String>,
 ) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
@@ -226,12 +238,14 @@ pub fn handle_contract(
             }
         }
         ContractCommands::EstimateGas { contract_id, method, args, .. } => {
+            let base = api_base();
             let body = serde_json::json!({
                 "contract_id": contract_id,
                 "method": method,
                 "args": args.map(|a| vec![a]).unwrap_or_default(),
             })
             .to_string();
+            let url = format!("{}/api/v1/contracts/estimate-gas", base);
             let out = std::process::Command::new("curl")
                 .args([
                     "-s",
@@ -241,7 +255,7 @@ pub fn handle_contract(
                     "Content-Type: application/json",
                     "-d",
                     &body,
-                    "http://127.0.0.1:8080/api/v1/contracts/estimate-gas",
+                    &url,
                 ])
                 .output();
             match out {
@@ -257,7 +271,7 @@ pub fn handle_contract(
             }
         }
         ContractCommands::Abi { contract_id, .. } => {
-            let url = format!("http://127.0.0.1:8080/api/v1/contracts/{}/abi", contract_id);
+            let url = format!("{}/api/v1/contracts/{}/abi", api_base(), contract_id);
             let resp = ureq::get(&url).call();
             match resp {
                 Ok(response) => {

@@ -322,4 +322,175 @@ mod phase_k_oracle_tests {
         assert_eq!(deserialized.attested_at_block, attestation.attested_at_block);
         assert_eq!(deserialized.baals_pubkey, attestation.baals_pubkey);
     }
+
+    /// Test the BaaLS WASM Oracle Contract signature validation (Phase K.1)
+    #[test]
+    fn test_wasm_oracle_contract_signature_verification() {
+        use tempfile::TempDir;
+        use baals::storage::SledStorage;
+        use baals::consensus::PoAConsensus;
+        use baals::sync::NoopSync;
+        use baals::contracts::BaaLSContractEngine;
+        use baals::runtime::Runtime;
+        use baals::types::{Account, Address, ContractId, PublicKey, Transaction, TransactionPayload, TransactionSignature};
+        use std::fs;
+        use std::time::SystemTime;
+
+        // 1. Setup BaaLS runtime
+        let temp_dir = TempDir::new().unwrap();
+        let data_dir = temp_dir.path().to_path_buf();
+        let storage = SledStorage::new(&data_dir).unwrap();
+        let consensus_signing_key =
+            Runtime::<SledStorage, PoAConsensus, NoopSync>::generate_signing_key().unwrap();
+        let test_key = PublicKey::from(consensus_signing_key.verifying_key());
+        let contract_engine = BaaLSContractEngine::new(storage.clone()).unwrap();
+        let consensus = PoAConsensus::new(test_key, 1000).with_signing_key(consensus_signing_key);
+        let runtime =
+            Runtime::with_mempool_limit(storage.clone(), consensus, contract_engine, NoopSync, 1000)
+                .unwrap();
+        runtime.start().unwrap();
+
+        let deployer_key =
+            Runtime::<SledStorage, PoAConsensus, NoopSync>::generate_signing_key().unwrap();
+        let deployer = PublicKey::from(deployer_key.verifying_key());
+        runtime.create_account(&deployer, Account::Wallet { balance: 1000000, nonce: 0 }).unwrap();
+
+        // 2. Read and deploy compiled WASM contract
+        let wasm_path = "contracts/oracle-wasm/target/wasm32-unknown-unknown/release/baals_oracle_wasm.wasm";
+        let wasm_bytes = fs::read(wasm_path).expect("Failed to read compiled baals_oracle_wasm.wasm.");
+        let contract_id = runtime.deploy_contract(&deployer, &wasm_bytes, None, 1_000_000).unwrap();
+
+        // 3. Create keypairs for ChronoNode and BaaLS Node
+        let chrononode_sk = SigningKey::from_bytes(&[10u8; 32]);
+        let chrononode_vk = chrononode_sk.verifying_key();
+        let baals_sk = SigningKey::from_bytes(&[20u8; 32]);
+        let _baals_vk = baals_sk.verifying_key();
+
+        // 4. Create and sign valid dormancy proof (ChronoNode signature)
+        let mut proof = DormancyProof {
+            version: "chrononode:dormancy:v1".to_string(),
+            chain_id: "bitcoin".to_string(),
+            address: "1A1z7agoat7qcUeF".to_string(),
+            dormant_since_block: 700000,
+            current_block: 850000,
+            threshold_blocks: 100000,
+            signer_pubkey: Some(hex::encode(chrononode_vk.to_bytes())),
+            signature: None,
+            evm_wallet: None,
+            claim_type: 0,
+            confidence_tier: 0,
+            source_tx_hash: None,
+            zk_proof: None,
+            public_inputs: None,
+        };
+        let canonical_msg = proof.canonical_message();
+        let chrononode_sig = chrononode_sk.sign(&canonical_msg);
+        proof.signature = Some(hex::encode(chrononode_sig.to_bytes()));
+
+        // 5. Create and counter-sign valid attestation (BaaLS signature)
+        let block_hash = [99u8; 32];
+        let attestation = sign_attestation(proof.clone(), &baals_sk, 123, block_hash);
+
+        // 6. Test recording a VALID attestation JSON via a Transaction
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct RecordInput {
+            chain_id: String,
+            address: String,
+            attestation_json: String,
+        }
+        let input_valid = RecordInput {
+            chain_id: attestation.proof.chain_id.clone(),
+            address: attestation.proof.address.clone(),
+            attestation_json: serde_json::to_string(&attestation).unwrap(),
+        };
+        let input_valid_bytes = serde_json::to_vec(&input_valid).unwrap();
+
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        let mut record_tx = Transaction {
+            hash: [0u8; 32],
+            sender: deployer,
+            recipient: Address::Contract(contract_id.clone()),
+            payload: TransactionPayload::ContractCall {
+                method: "record".to_string(),
+                args: vec![input_valid_bytes],
+                value: None,
+            },
+            nonce: 1,
+            timestamp: now,
+            signature: TransactionSignature::from_bytes(&[0u8; 64]).unwrap(),
+            gas_limit: 1_000_000,
+            gas_price: 1,
+            priority: 0,
+            metadata: None,
+            chain_id: 1,
+        };
+        record_tx.hash = record_tx.calculate_hash().unwrap();
+        record_tx.sign(&deployer_key).unwrap();
+
+        runtime.submit_transaction(record_tx).unwrap();
+
+        let tokio_rt = tokio::runtime::Runtime::new().unwrap();
+        tokio_rt.block_on(runtime.produce_block()).unwrap();
+
+        // 7. Verify we can query the recorded attestation
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct QueryInput {
+            chain_id: String,
+            address: String,
+        }
+        let query_input = QueryInput {
+            chain_id: attestation.proof.chain_id.clone(),
+            address: attestation.proof.address.clone(),
+        };
+        let query_bytes = serde_json::to_vec(&query_input).unwrap();
+        let query_res = runtime.call_contract(
+            &deployer,
+            &contract_id,
+            "query",
+            &[query_bytes],
+            None,
+            1_000_000,
+        ).unwrap();
+        let query_attestation: OracleAttestation = serde_json::from_slice(&query_res).unwrap();
+        assert_eq!(query_attestation.attestation_id, attestation.attestation_id);
+
+        // 8. Test recording with an INVALID BaaLS signature (tampered signature string)
+        let mut attestation_bad_baals = attestation.clone();
+        attestation_bad_baals.baals_signature = hex::encode([0u8; 64]);
+        let input_bad_baals = RecordInput {
+            chain_id: attestation.proof.chain_id.clone(),
+            address: attestation.proof.address.clone(),
+            attestation_json: serde_json::to_string(&attestation_bad_baals).unwrap(),
+        };
+        let input_bad_baals_bytes = serde_json::to_vec(&input_bad_baals).unwrap();
+        let call_res_bad_baals = runtime.call_contract(
+            &deployer,
+            &contract_id,
+            "record",
+            &[input_bad_baals_bytes],
+            None,
+            1_000_000,
+        ).unwrap();
+        assert!(call_res_bad_baals.is_empty(), "recording with bad BaaLS signature must fail");
+
+        // 9. Test recording with an INVALID ChronoNode signature (tampered signature string)
+        let mut attestation_bad_chrono = attestation.clone();
+        attestation_bad_chrono.proof.signature = Some(hex::encode([0u8; 64]));
+        let input_bad_chrono = RecordInput {
+            chain_id: attestation.proof.chain_id.clone(),
+            address: attestation.proof.address.clone(),
+            attestation_json: serde_json::to_string(&attestation_bad_chrono).unwrap(),
+        };
+        let input_bad_chrono_bytes = serde_json::to_vec(&input_bad_chrono).unwrap();
+        let call_res_bad_chrono = runtime.call_contract(
+            &deployer,
+            &contract_id,
+            "record",
+            &[input_bad_chrono_bytes],
+            None,
+            1_000_000,
+        ).unwrap();
+        assert!(call_res_bad_chrono.is_empty(), "recording with bad ChronoNode signature must fail");
+    }
 }
+

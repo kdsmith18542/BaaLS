@@ -96,6 +96,22 @@ pub enum TxCommands {
         #[arg(short, long)]
         file: PathBuf,
     },
+    ChangeValidators {
+        /// Sending wallet (hex public key) — must hold the authority key
+        #[arg(short, long)]
+        sender: String,
+        /// Hex public keys to add as validators (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        add: Vec<String>,
+        /// Hex public keys to remove from validator set (comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        remove: Vec<String>,
+        /// Block height at which the change takes effect (default: current + 2)
+        #[arg(long)]
+        effective_height: Option<u64>,
+        #[arg(short, long, default_value = "./data")]
+        data_dir: PathBuf,
+    },
 }
 
 fn prompt_password(prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -193,6 +209,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -255,6 +272,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -290,6 +308,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -321,6 +340,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -377,6 +397,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -453,6 +474,7 @@ pub fn handle_tx(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -504,6 +526,94 @@ pub fn handle_tx(
                 "signature": hex::encode(tx.signature.to_bytes()),
             });
             Ok(text_or_json(json, &serde_json::to_string_pretty(&json_val)?, json_val))
+        }
+        TxCommands::ChangeValidators { sender, add, remove, effective_height, data_dir } => {
+            if add.is_empty() && remove.is_empty() {
+                return Err("Must specify at least one --add or --remove key".into());
+            }
+
+            let mut cfg = Config::default();
+            cfg.storage.backend = match backend {
+                "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
+                _ => StorageBackend::Sled,
+            };
+            let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
+            let sender_pk = parse_pubkey(&sender)?;
+
+            let chain_state = runtime.get_chain_state()?;
+            let current_height = chain_state.latest_block_index;
+            let chain_id = cfg.consensus.chain_id;
+            let eff_height = effective_height.unwrap_or(current_height + 2);
+            if eff_height <= current_height {
+                return Err(format!(
+                    "effective_height ({}) must be > current height ({})",
+                    eff_height, current_height
+                )
+                .into());
+            }
+
+            let added: Result<Vec<crate::PublicKey>, _> =
+                add.iter().map(|s| parse_pubkey(s)).collect();
+            let removed: Result<Vec<crate::PublicKey>, _> =
+                remove.iter().map(|s| parse_pubkey(s)).collect();
+            let added = added?;
+            let removed = removed?;
+
+            let sender_account = runtime
+                .get_account(&sender_pk)?
+                .unwrap_or(Account::Wallet { balance: 0, nonce: 0 });
+            let nonce = sender_account.nonce() + 1;
+
+            let password = prompt_password("Wallet password: ")?;
+            let signing_key = keystore.load_key(&sender_pk, &password)?;
+
+            let mut tx = Transaction {
+                hash: [0u8; 32],
+                sender: sender_pk,
+                recipient: Address::Wallet(sender_pk),
+                payload: TransactionPayload::ValidatorSetChange {
+                    added: added.clone(),
+                    removed: removed.clone(),
+                    effective_height: eff_height,
+                },
+                nonce,
+                timestamp: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs(),
+                signature: TransactionSignature::from_bytes(&[0u8; 64])?,
+                gas_limit: 5_000 + (added.len() + removed.len()) as u64 * 100,
+                gas_price: 1,
+                priority: 0,
+                metadata: None,
+                chain_id,
+            };
+            tx.hash = tx.calculate_hash()?;
+            tx.sign(&signing_key)?;
+            runtime.submit_transaction(tx.clone())?;
+
+            let tokio_rt = tokio::runtime::Runtime::new()?;
+            let block = tokio_rt.block_on(runtime.produce_block())?;
+            let added_hex: Vec<String> = added.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
+            let removed_hex: Vec<String> = removed.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
+            Ok(text_or_json(
+                json,
+                &format!(
+                    "ValidatorSetChange submitted\nTx: {}\nBlock: {}\nAdded: {:?}\nRemoved: {:?}\nEffective at height: {}",
+                    hex::encode(tx.hash),
+                    block.index,
+                    added_hex,
+                    removed_hex,
+                    eff_height,
+                ),
+                serde_json::json!({
+                    "tx_hash": hex::encode(tx.hash),
+                    "block": block.index,
+                    "added": added_hex,
+                    "removed": removed_hex,
+                    "effective_height": eff_height,
+                }),
+            ))
         }
     }
 }

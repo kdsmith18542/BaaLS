@@ -33,6 +33,8 @@ pub mod metrics;
 /// Phase K — Resurgence Protocol oracle integration (dormancy attestation signing)
 pub mod oracle;
 pub mod redb_storage;
+#[cfg(feature = "rocks")]
+pub mod rocksdb_storage;
 /// Write-ahead rollback log for reorg support
 pub mod rollback;
 /// Central runtime coordinator and public API

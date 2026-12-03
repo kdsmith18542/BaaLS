@@ -14,6 +14,14 @@
 //	client.Start()
 //	state := client.ChainStateJSON()
 //	println(state)
+//
+// Pure-HTTP usage (no baalsd binary required, node must already run):
+//
+//	client, err := baals.NewHTTP("http://127.0.0.1:18080")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	state := client.ChainStateJSON()
 package baals
 
 import (
@@ -32,6 +40,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -267,18 +276,25 @@ type ChainState struct {
 
 const (
 	defaultBinName   = "baalsd"
-	defaultHTTPPort  = 8080
+	defaultHTTPPort  = 18080
 	defaultStartWait = 5 * time.Second
 )
 
 // BaalsClient manages a connection to a BaaLS node by controlling a baalsd
-// daemon process and communicating with it over HTTP.
+// daemon process and communicating with it over HTTP. Use NewHTTP for a
+// pure-HTTP client (no baalsd binary) against an already-running node.
 type BaalsClient struct {
 	mu sync.Mutex
 
 	dataDir  string
 	httpPort int
 	binPath  string
+
+	// baseURL, when non-empty, pins all HTTP traffic to an explicit node
+	// address (set by NewHTTP). httpOnly clients manage no daemon process
+	// and never shell out to a baalsd binary.
+	baseURL  string
+	httpOnly bool
 
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
@@ -290,6 +306,11 @@ type BaalsClient struct {
 // The data directory is created if it does not exist.  The baalsd binary is
 // located by searching PATH, ../../target/release, and ../../target/debug
 // (relative to this source file).
+//
+// The default HTTP port is 18080 and can be overridden with the BAALS_HTTP_PORT
+// env var (SDK-side only: the daemon itself listens on --port / BAALS_PORT /
+// config node.port — point this client at that same port). For a binary-free
+// client against an already-running node, use NewHTTP instead.
 func New(dataDir string) (*BaalsClient, error) {
 	validPath := regexp.MustCompile(`^[a-zA-Z0-9_\-\./\\:]+$`)
 	if !validPath.MatchString(dataDir) {
@@ -308,15 +329,42 @@ func New(dataDir string) (*BaalsClient, error) {
 		return nil, err
 	}
 
+	// Env override lets VPS (18080/18090) and local dev share one client.
+	httpPort := defaultHTTPPort
+	if v := strings.TrimSpace(os.Getenv("BAALS_HTTP_PORT")); v != "" {
+		if p, err := strconv.Atoi(v); err == nil && p > 0 && p < 65536 {
+			httpPort = p
+		}
+	}
+
 	return &BaalsClient{
 		dataDir:    abs,
-		httpPort:   defaultHTTPPort,
+		httpPort:   httpPort,
 		binPath:    bin,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}, nil
 }
 
-// SetHTTPPort overrides the default daemon health-port (8080).  Must be
+// NewHTTP creates a pure-HTTP client for an already-running node at apiURL
+// (e.g. "http://127.0.0.1:18080"). It never shells out to a baalsd binary:
+// Start returns an error (there is no daemon to manage), Stop is a no-op,
+// and read helpers use HTTP GETs instead of `baalsd query` subprocesses.
+// Write helpers (SubmitTx, CreateAccount, DeployContract, CallContract,
+// QueryContract) work unchanged over HTTP.
+func NewHTTP(apiURL string) (*BaalsClient, error) {
+	apiURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
+	if apiURL == "" ||
+		!(strings.HasPrefix(apiURL, "http://") || strings.HasPrefix(apiURL, "https://")) {
+		return nil, fmt.Errorf("baals: NewHTTP requires an http(s) URL, got %q", apiURL)
+	}
+	return &BaalsClient{
+		baseURL:    apiURL,
+		httpOnly:   true,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+// SetHTTPPort overrides the default daemon health-port (18080).  Must be
 // called before Start.
 func (b *BaalsClient) SetHTTPPort(port int) {
 	b.httpPort = port
@@ -334,10 +382,14 @@ func (b *BaalsClient) SetBinaryPath(path string) {
 
 // Start launches the baalsd node daemon in the background.  Subsequent
 // queries and transactions will be routed through the running daemon.
+// HTTP-only clients (NewHTTP) manage no process and return an error here.
 func (b *BaalsClient) Start() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.httpOnly {
+		return errors.New("baals: HTTP-only client manages no daemon — connect it to an already-running node")
+	}
 	if b.cmd != nil {
 		return errors.New("baals: already started")
 	}
@@ -391,6 +443,9 @@ func (b *BaalsClient) Stop() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.httpOnly {
+		return nil
+	}
 	if b.cmd == nil {
 		return nil
 	}
@@ -434,7 +489,11 @@ func (b *BaalsClient) Close() error {
 }
 
 // healthURL returns the base URL of the daemon's HTTP health server.
+// HTTP-only clients (NewHTTP) use their pinned apiURL verbatim.
 func (b *BaalsClient) healthURL() string {
+	if b.baseURL != "" {
+		return b.baseURL
+	}
 	return fmt.Sprintf("http://127.0.0.1:%d", b.httpPort)
 }
 
@@ -448,12 +507,37 @@ func (b *BaalsClient) healthOK() bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+// getJSON performs an HTTP GET against the node and returns the trimmed
+// response body, or "" on any error (matching the offline helpers' contract).
+func (b *BaalsClient) getJSON(path string) string {
+	resp, err := b.httpClient.Get(b.healthURL() + path)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ""
+	}
+	return string(bytes.TrimSpace(body))
+}
+
 // ---------------------------------------------------------------------------
-// Query methods — use the baalsd CLI "query" subcommands with --json.
+// Query methods — use the baalsd CLI "query" subcommands with --json, or
+// HTTP GETs for HTTP-only clients (NewHTTP).
 // ---------------------------------------------------------------------------
 
 // ChainStateJSON returns the current chain head as a JSON object.
 func (b *BaalsClient) ChainStateJSON() string {
+	if b.httpOnly {
+		if out := b.getJSON("/api/v1/blocks/latest"); out != "" {
+			return out
+		}
+		return "{}"
+	}
 	out, err := runQueryCmd(b.binPath, b.dataDir, "head")
 	if err != nil {
 		return "{}"
@@ -464,6 +548,9 @@ func (b *BaalsClient) ChainStateJSON() string {
 // GetBlockByHeight returns the block at the given height as a JSON object,
 // or an empty string if not found.
 func (b *BaalsClient) GetBlockByHeight(height uint64) string {
+	if b.httpOnly {
+		return b.getJSON("/api/v1/blocks/" + strconv.FormatUint(height, 10))
+	}
 	out, err := runQueryCmd(b.binPath, b.dataDir, "block", fmt.Sprintf("%d", height))
 	if err != nil {
 		return ""
@@ -477,6 +564,9 @@ func (b *BaalsClient) GetTransaction(hashHex string) string {
 	if !isHex32(hashHex) {
 		return ""
 	}
+	if b.httpOnly {
+		return b.getJSON("/api/v1/transactions/" + hashHex)
+	}
 	out, err := runQueryCmd(b.binPath, b.dataDir, "tx", hashHex)
 	if err != nil {
 		return ""
@@ -489,6 +579,9 @@ func (b *BaalsClient) GetTransaction(hashHex string) string {
 func (b *BaalsClient) GetAccount(pubkeyHex string) string {
 	if !isHex32(pubkeyHex) {
 		return ""
+	}
+	if b.httpOnly {
+		return b.getJSON("/api/v1/accounts/" + pubkeyHex)
 	}
 	out, err := runQueryCmd(b.binPath, b.dataDir, "account", pubkeyHex)
 	if err != nil {

@@ -8,21 +8,21 @@ pub enum P2pCommands {
     Peers {
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        #[arg(long, default_value = "8080")]
+        #[arg(long, default_value = "18080")]
         port: u16,
     },
     AddPeer {
         address: String,
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        #[arg(long, default_value = "8080")]
+        #[arg(long, default_value = "18080")]
         port: u16,
     },
     RemovePeer {
         address: String,
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        #[arg(long, default_value = "8080")]
+        #[arg(long, default_value = "18080")]
         port: u16,
     },
     Ping {
@@ -31,7 +31,7 @@ pub enum P2pCommands {
     SyncNow {
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        #[arg(long, default_value = "8080")]
+        #[arg(long, default_value = "18080")]
         port: u16,
     },
 }

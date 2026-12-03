@@ -1,6 +1,8 @@
 use clap::Subcommand;
 use std::path::PathBuf;
 
+#[cfg(feature = "rocks")]
+use crate::rocksdb_storage::RocksDbStorage;
 use crate::{
     config::{Config, StorageBackend},
     contract_account_public_key, Account, AnyStorage, ContractId, RedbStorage, SledStorage,
@@ -79,6 +81,10 @@ pub enum QueryCommands {
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
     },
+    Validators {
+        #[arg(short, long, default_value = "./data")]
+        data_dir: PathBuf,
+    },
 }
 
 pub fn handle_query(
@@ -91,6 +97,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -111,6 +118,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -151,6 +159,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -201,6 +210,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -230,6 +240,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -251,6 +262,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -280,6 +292,7 @@ pub fn handle_query(
             let mut cfg = Config::default();
             cfg.storage.backend = match backend {
                 "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
                 _ => StorageBackend::Sled,
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
@@ -301,6 +314,8 @@ pub fn handle_query(
         QueryCommands::Blocks { from, to, data_dir } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let mut blocks = Vec::new();
@@ -327,6 +342,8 @@ pub fn handle_query(
         QueryCommands::TxsByAccount { address, limit, data_dir } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let pk = parse_pubkey(&address)?;
@@ -350,6 +367,8 @@ pub fn handle_query(
         QueryCommands::TxsByContract { contract_id, limit, data_dir } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let cid_bytes = hex::decode(&contract_id)?;
@@ -380,6 +399,8 @@ pub fn handle_query(
         QueryCommands::Mempool { data_dir } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let pending = storage.get_pending_transactions()?;
@@ -398,6 +419,26 @@ pub fn handle_query(
                 json,
                 &format!("Mempool: {} pending transactions", tx_list.len()),
                 serde_json::json!({"pending": tx_list, "count": tx_list.len()}),
+            ))
+        }
+        QueryCommands::Validators { data_dir } => {
+            let mut cfg = Config::default();
+            cfg.storage.backend = match backend {
+                "redb" => StorageBackend::Redb,
+                "rocks" | "rocksdb" => StorageBackend::Rocks,
+                _ => StorageBackend::Sled,
+            };
+            let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
+            let signers = runtime.list_authorized_signers();
+            let lines: Vec<String> = signers
+                .iter()
+                .enumerate()
+                .map(|(i, pk)| format!("  [{}] {}", i, pk))
+                .collect();
+            Ok(text_or_json(
+                json,
+                &format!("Authorized validators ({}):\n{}", signers.len(), lines.join("\n")),
+                serde_json::json!({"validators": signers, "count": signers.len()}),
             ))
         }
     }

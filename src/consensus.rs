@@ -60,6 +60,11 @@ pub trait ConsensusEngine: Send + Sync {
     fn primary_signer(&self) -> Option<PublicKey> {
         None
     }
+
+    /// Expected block proposer under round-robin scheduling.
+    fn round_robin_signer_for_index(&self, _block_index: u64) -> Option<PublicKey> {
+        None
+    }
 }
 
 pub struct PoAConsensus {
@@ -458,5 +463,9 @@ impl crate::consensus::ConsensusEngine for PoAConsensus {
 
     fn primary_signer(&self) -> Option<PublicKey> {
         Some(self.authorized_signer_key)
+    }
+
+    fn round_robin_signer_for_index(&self, block_index: u64) -> Option<PublicKey> {
+        Some(self.expected_signer_for_index(block_index))
     }
 }

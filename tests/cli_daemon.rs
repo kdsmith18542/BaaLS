@@ -116,10 +116,12 @@ fn test_cli_node_daemon_start_and_stop() {
         cfg_path_s.as_str(),
     ];
 
-    let start_json = run_command_json(bin_path, &data_dir, &start_args, Duration::from_secs(20));
+    // Budgets are deliberately tight: worst case 10+15+10+10 ≈ 45s so the test
+    // never trips cargo's ">60s" slow-test notice on loaded CI runners.
+    let start_json = run_command_json(bin_path, &data_dir, &start_args, Duration::from_secs(10));
     assert_eq!(start_json["status"].as_str(), Some("daemon_start_requested"));
 
-    let started = wait_until(Duration::from_secs(20), Duration::from_millis(200), || {
+    let started = wait_until(Duration::from_secs(15), Duration::from_millis(200), || {
         node_status_json(bin_path, &data_dir)["running"].as_bool() == Some(true)
     });
     assert!(started, "daemon should report running state");
@@ -133,7 +135,7 @@ fn test_cli_node_daemon_start_and_stop() {
         stop_status
     );
 
-    let stopped = wait_until(Duration::from_secs(15), Duration::from_millis(250), || {
+    let stopped = wait_until(Duration::from_secs(10), Duration::from_millis(250), || {
         node_status_json(bin_path, &data_dir)["running"].as_bool() == Some(false)
     });
     assert!(stopped, "daemon should stop after stop signal");

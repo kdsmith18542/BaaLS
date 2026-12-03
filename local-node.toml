@@ -1,7 +1,7 @@
 [node]
 data_dir = "./local-data"
-port = 8080
-health_port = 8080
+port = 18080
+health_port = 18080
 mempool_limit = 10000
 ws_port = 8081
 

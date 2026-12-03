@@ -4,12 +4,17 @@ use crate::storage::{
 };
 use crate::types::{Account, Block, ChainState, ContractId, PublicKey, Transaction};
 
-/// Wraps either storage backend, dispatching all Storage trait methods.
-/// Enables runtime choice between SledStorage and RedbStorage.
+#[cfg(feature = "rocks")]
+use crate::rocksdb_storage::RocksDbStorage;
+
+/// Wraps any storage backend, dispatching all Storage trait methods.
+/// Enables runtime choice between SledStorage, RedbStorage, and RocksDbStorage.
 #[derive(Clone)]
 pub enum AnyStorage {
     Sled(SledStorage),
     Redb(RedbStorage),
+    #[cfg(feature = "rocks")]
+    Rocks(RocksDbStorage),
 }
 
 macro_rules! dispatch {
@@ -17,6 +22,8 @@ macro_rules! dispatch {
         match $self {
             AnyStorage::Sled(s) => s.$method($($arg),*),
             AnyStorage::Redb(s) => s.$method($($arg),*),
+            #[cfg(feature = "rocks")]
+            AnyStorage::Rocks(s) => s.$method($($arg),*),
         }
     };
 }

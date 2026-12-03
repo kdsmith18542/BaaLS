@@ -41,7 +41,9 @@ function getLib() {
         );
     }
     lib = ffi.Library(libPath, {
-        baals_sdk_init: ['uint32', ['string']],
+        // NOTE: signatures mirror src/ffi.rs exactly (19 exported fns).
+        // baals_sdk_init takes (data_dir, backend); backend is "sled" or "redb".
+        baals_sdk_init: ['uint32', ['string', 'string']],
         baals_sdk_start: ['uint32', []],
         baals_sdk_stop: ['uint32', []],
         baals_sdk_chain_state_json: ['string', []],
@@ -53,7 +55,18 @@ function getLib() {
         baals_sdk_deploy_contract: ['string', ['pointer', 'pointer', 'uint32', 'pointer', 'uint32', 'uint64']],
         baals_sdk_call_contract: ['string', ['pointer', 'pointer', 'string', 'pointer', 'uint32', 'uint64']],
         baals_sdk_query_contract: ['string', ['pointer', 'string', 'pointer', 'uint32']],
-        baals_sdk_free_string: ['void', ['string']],
+        baals_sdk_add_peer: ['uint32', ['string']],
+        baals_sdk_remove_peer: ['uint32', ['string']],
+        baals_sdk_trigger_sync: ['uint32', []],
+        baals_sdk_known_peers_json: ['string', []],
+        baals_sdk_shutdown: ['uint32', []],
+        baals_sdk_version: ['string', []],
+        // Rust frees with CString::from_raw on *mut c_char, so this is a raw pointer.
+        // Ownership note: ffi-napi copies 'string' returns into JS strings, so the
+        // Rust-side allocation is intentionally NOT freed here. To reclaim it, declare
+        // the JSON-returning fns above as 'pointer', read via ref-napi's readCString,
+        // then pass the original pointer to free_string.
+        baals_sdk_free_string: ['void', ['pointer']],
     });
     return lib;
 }
@@ -72,12 +85,13 @@ class BaalsClient {
     }
 
     /** Initialize a BaaLS node with the given data directory. */
-    static async new(dataDir) {
+    static async new(dataDir, backend) {
         const client = new BaalsClient();
         if (!dataDir) {
             dataDir = path.join(process.env.HOME || process.env.USERPROFILE || '.', '.baals', 'data');
         }
-        const code = client._lib.baals_sdk_init(dataDir);
+        // Rust: baals_sdk_init(data_dir: *const c_char, backend: *const c_char).
+        const code = client._lib.baals_sdk_init(dataDir, backend || process.env.BAALS_STORAGE_BACKEND || 'sled');
         if (code !== 0) {
             throw new Error(`baals_sdk_init failed with code ${code}`);
         }
@@ -105,24 +119,14 @@ class BaalsClient {
     /** Get current chain state. */
     async chainState() {
         const json = this._lib.baals_sdk_chain_state_json();
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
-        }
+        return JSON.parse(json);
     }
 
     /** Get a block by height. */
     async getBlockByHeight(height) {
         const json = this._lib.baals_sdk_get_block_by_height(height);
         if (!json) return null;
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
-        }
+        return JSON.parse(json);
     }
 
     /** Get a transaction by hex hash. */
@@ -130,12 +134,7 @@ class BaalsClient {
         const buf = hexToBuffer(hashHex);
         const json = this._lib.baals_sdk_get_transaction(buf);
         if (!json) return null;
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
-        }
+        return JSON.parse(json);
     }
 
     /** Get an account by hex public key. */
@@ -143,12 +142,7 @@ class BaalsClient {
         const buf = hexToBuffer(pubkeyHex);
         const json = this._lib.baals_sdk_get_account(buf);
         if (!json) return null;
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
-        }
+        return JSON.parse(json);
     }
 
     /** Submit a transaction as a JSON string. */
@@ -185,13 +179,8 @@ class BaalsClient {
             initBuf.length,
             gas
         );
-        const free = getLib().baals_sdk_free_string;
-        try {
-            const result = JSON.parse(json);
-            return result.contract_id;
-        } finally {
-            free(json);
-        }
+        const result = JSON.parse(json);
+        return result.contract_id;
     }
 
     /** Call a contract method. */
@@ -208,12 +197,7 @@ class BaalsClient {
             argsBuf.length,
             val
         );
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
-        }
+        return JSON.parse(json);
     }
 
     /** Read-only contract query. */
@@ -226,12 +210,52 @@ class BaalsClient {
             payloadBuf,
             payloadBuf.length
         );
-        const free = getLib().baals_sdk_free_string;
-        try {
-            return JSON.parse(json);
-        } finally {
-            free(json);
+        return JSON.parse(json);
+    }
+
+    /** Add a P2P peer by multiaddr/host string. */
+    async addPeer(address) {
+        const code = this._lib.baals_sdk_add_peer(address);
+        if (code !== 0) {
+            throw new Error(`baals_sdk_add_peer failed with code ${code}`);
         }
+    }
+
+    /** Remove a P2P peer. */
+    async removePeer(address) {
+        const code = this._lib.baals_sdk_remove_peer(address);
+        if (code !== 0) {
+            throw new Error(`baals_sdk_remove_peer failed with code ${code}`);
+        }
+    }
+
+    /** Trigger a sync round. */
+    async triggerSync() {
+        const code = this._lib.baals_sdk_trigger_sync();
+        if (code !== 0) {
+            throw new Error(`baals_sdk_trigger_sync failed with code ${code}`);
+        }
+    }
+
+    /** List known peers. */
+    async knownPeers() {
+        const json = this._lib.baals_sdk_known_peers_json();
+        if (!json) return [];
+        return JSON.parse(json);
+    }
+
+    /** Shut the SDK node down. */
+    async shutdown() {
+        const code = this._lib.baals_sdk_shutdown();
+        if (code !== 0) {
+            throw new Error(`baals_sdk_shutdown failed with code ${code}`);
+        }
+        this._started = false;
+    }
+
+    /** Node version string. */
+    async version() {
+        return this._lib.baals_sdk_version();
     }
 }
 

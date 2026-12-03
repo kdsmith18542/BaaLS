@@ -62,6 +62,10 @@ pub struct DormancyProof {
     pub public_inputs: Option<String>,
 }
 
+fn default_attestation_status() -> String {
+    "pending".to_string()
+}
+
 /// BaaLS-signed oracle attestation returned to ChronoNode after validation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OracleAttestation {
@@ -87,8 +91,10 @@ pub struct OracleAttestation {
     /// Hash of the dormancy proof (for replay protection)
     pub proof_hash: Option<String>,
     /// Lifecycle status: pending, submitted, confirmed, failed
+    #[serde(default = "default_attestation_status")]
     pub status: String,
     /// Unix timestamp when attestation was created
+    #[serde(default)]
     pub created_at: u64,
     /// Unix timestamp when attestation was submitted to EVM
     pub submitted_at: Option<u64>,
@@ -138,6 +144,27 @@ impl DormancyProof {
 
         vk.verify(&self.canonical_message(), &sig)
             .map_err(|e| format!("signature verification failed: {}", e).into())
+    }
+
+    /// Returns true when the proof satisfies the configured dormancy window.
+    pub fn meets_dormancy_threshold(&self) -> bool {
+        self.current_block >= self.dormant_since_block
+            && self.current_block.saturating_sub(self.dormant_since_block) >= self.threshold_blocks
+    }
+
+    /// Validates dormancy semantics before counter-signing or EVM submission.
+    pub fn validate_dormancy_threshold(&self) -> Result<(), String> {
+        if self.current_block < self.dormant_since_block {
+            return Err("current_block is before dormant_since_block".into());
+        }
+        let dormant_blocks = self.current_block - self.dormant_since_block;
+        if dormant_blocks < self.threshold_blocks {
+            return Err(format!(
+                "dormancy threshold not met: {} blocks elapsed, {} required",
+                dormant_blocks, self.threshold_blocks
+            ));
+        }
+        Ok(())
     }
 }
 

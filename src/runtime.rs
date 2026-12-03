@@ -553,14 +553,14 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
             Some(pk) => pk,
             None => return true,
         };
-        let mut all_signers = self.consensus.list_signers();
-        all_signers.push(primary);
-        all_signers.sort_unstable();
-        all_signers.dedup();
-        if all_signers.len() <= 1 {
+        let additional = self.consensus.list_signers();
+        if additional.is_empty() {
             return true;
         }
-        let expected = all_signers[(block_index as usize) % all_signers.len()];
+        let expected = self
+            .consensus
+            .round_robin_signer_for_index(block_index)
+            .unwrap_or(primary);
         expected == primary
     }
 
@@ -1617,14 +1617,17 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
                     }
                     Err(e) => {
                         warn!("[APPLY] Chain reorganization failed: {}", e);
+                        self.sync_layer.requeue_received_blocks(blocks);
                     }
                 }
                 return;
             }
         }
 
-        // Normal sequential block application.
-        for block in blocks {
+        let mut requeue: Vec<crate::types::Block> = Vec::new();
+        let mut index = 0usize;
+        while index < blocks.len() {
+            let block = &blocks[index];
             // CQ-4: Validate chain_id on all transactions before applying
             let mut chain_id_valid = true;
             for tx in &block.transactions {
@@ -1637,6 +1640,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
                     *self.sync_pause_until.lock().unwrap() = Some(pause_until);
                     warn!("[SYNC] Pausing sync attempts for 60s due to cross-chain block data");
                     chain_id_valid = false;
+                    requeue.extend(blocks[index..].iter().cloned());
                     break;
                 }
             }
@@ -1646,7 +1650,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
 
             let consensus_result = {
                 let chain_state = self.chain_state.lock().unwrap();
-                self.consensus.validate_block(&block, &chain_state)
+                self.consensus.validate_block(block, &chain_state)
             };
             if let Err(e) = consensus_result {
                 let chain_state = self.chain_state.lock().unwrap();
@@ -1666,17 +1670,22 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
                     warn!(
                         "[APPLY] Peer blocks are signed by an unauthorized signer. Pausing sync attempts for 60s."
                     );
+                    requeue.extend(blocks[index..].iter().cloned());
                     break;
                 }
+                requeue.push(block.clone());
+                index += 1;
                 continue;
             }
 
-            if let Err(e) = self.ledger.validate_block(&block) {
+            if let Err(e) = self.ledger.validate_block(block) {
                 warn!("[APPLY] Ledger validation FAILED for block #{}: {}", block.index, e);
+                requeue.push(block.clone());
+                index += 1;
                 continue;
             }
 
-            match self.ledger.apply_block(&block) {
+            match self.ledger.apply_block(block) {
                 Ok(()) => {
                     *self.sync_pause_until.lock().unwrap() = None;
                     self.broadcast_event(crate::ws_server::ChainEvent::NewBlock {
@@ -1705,6 +1714,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
                             block.index
                         );
                     }
+                    index += 1;
                 }
                 Err(e) => {
                     let missing_sender_state = matches!(
@@ -1720,10 +1730,18 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
                         warn!(
                             "[APPLY] Possible chain-state mismatch detected (missing sender account). Pausing sync attempts for 30s."
                         );
+                        requeue.extend(blocks[index..].iter().cloned());
                         break;
                     }
+                    requeue.push(block.clone());
+                    index += 1;
                 }
             }
+        }
+
+        if !requeue.is_empty() {
+            log::info!("[APPLY] Re-queuing {} blocks for retry", requeue.len());
+            self.sync_layer.requeue_received_blocks(requeue);
         }
     }
 

@@ -1,30 +1,30 @@
 /* ── Design Tokens ── */
 :root {
-  --bg-0: #0a0e17;
-  --bg-1: #111827;
-  --bg-2: #1a2233;
-  --bg-3: #232f45;
-  --surface: rgba(26, 34, 51, 0.7);
-  --surface-hover: rgba(35, 47, 69, 0.8);
-  --border: rgba(255, 255, 255, 0.07);
-  --border-focus: rgba(56, 189, 248, 0.5);
-  --text-0: #f1f5f9;
-  --text-1: #cbd5e1;
-  --text-2: #94a3b8;
-  --text-3: #64748b;
-  --accent: #38bdf8;
-  --accent-dim: rgba(56, 189, 248, 0.12);
+  --bg-0: #0e0c09;
+  --bg-1: #151108;
+  --bg-2: #1d1a0f;
+  --bg-3: #252114;
+  --surface: rgba(30, 26, 14, 0.72);
+  --surface-hover: rgba(40, 35, 18, 0.85);
+  --border: rgba(255, 240, 180, 0.07);
+  --border-focus: rgba(229, 152, 0, 0.45);
+  --text-0: #f5f0e8;
+  --text-1: #d4c9a8;
+  --text-2: #9a8e6e;
+  --text-3: #5c5240;
+  --accent: #e59800;
+  --accent-dim: rgba(229, 152, 0, 0.12);
   --green: #34d399;
   --green-dim: rgba(52, 211, 153, 0.12);
-  --amber: #fbbf24;
+  --amber: #f0a800;
   --red: #f87171;
-  --radius: 12px;
-  --radius-sm: 8px;
-  --radius-xs: 6px;
-  --font: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-  --mono: "JetBrains Mono", "Fira Code", monospace;
-  --shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
-  --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.35);
+  --radius: 8px;
+  --radius-sm: 5px;
+  --radius-xs: 3px;
+  --font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: "IBM Plex Mono", "Fira Code", monospace;
+  --shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.5);
   --transition: 150ms ease;
   --max-w: 1200px;
 }
@@ -46,7 +46,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 100;
-  background: rgba(10, 14, 23, 0.85);
+  background: rgba(14, 12, 9, 0.9);
   backdrop-filter: blur(16px) saturate(1.2);
   border-bottom: 1px solid var(--border);
 }
@@ -133,8 +133,8 @@ body {
 }
 
 .pulse.ok {
-  background: var(--green);
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.5);
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(229, 152, 0, 0.6);
   animation: pulse-glow 2s ease-in-out infinite;
 }
 
@@ -148,9 +148,11 @@ body {
 /* ── Hero ── */
 .hero {
   background:
-    radial-gradient(ellipse 80% 60% at 50% -10%, rgba(56, 189, 248, 0.08) 0%, transparent 60%),
-    radial-gradient(ellipse 60% 50% at 80% 50%, rgba(129, 140, 248, 0.06) 0%, transparent 50%),
+    radial-gradient(circle, rgba(229, 152, 0, 0.12) 1px, transparent 1px),
+    radial-gradient(ellipse 80% 60% at 50% -10%, rgba(229, 152, 0, 0.07) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 50% at 80% 50%, rgba(193, 126, 0, 0.05) 0%, transparent 50%),
     var(--bg-0);
+  background-size: 28px 28px, 100% 100%, 100% 100%, 100% 100%;
   border-bottom: 1px solid var(--border);
   padding: 5rem 1.5rem 4rem;
 }
@@ -181,8 +183,12 @@ body {
   font-size: clamp(2rem, 4vw, 3.2rem);
   font-weight: 700;
   line-height: 1.1;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.03em;
   margin-bottom: 1.25rem;
+  background: linear-gradient(135deg, #f5c842 0%, #e59800 50%, #c97d00 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
 }
 
 .hero-sub {
@@ -207,16 +213,21 @@ body {
 .stat-card {
   background: var(--surface);
   border: 1px solid var(--border);
+  border-left: 2px solid rgba(229, 152, 0, 0.3);
   border-radius: var(--radius);
   padding: 1.25rem;
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   backdrop-filter: blur(8px);
-  transition: border-color var(--transition);
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
 
-.stat-card:hover { border-color: rgba(255, 255, 255, 0.12); }
+.stat-card:hover {
+  border-color: rgba(229, 152, 0, 0.2);
+  border-left-color: rgba(229, 152, 0, 0.6);
+  box-shadow: 0 4px 20px rgba(229, 152, 0, 0.06);
+}
 
 .stat-value {
   font-size: 1.6rem;
@@ -252,14 +263,16 @@ body {
 
 .btn-primary {
   background: var(--accent);
-  color: var(--bg-0);
+  color: #0e0c09;
   border-color: var(--accent);
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .btn-primary:hover {
-  background: #60cdfa;
-  border-color: #60cdfa;
-  box-shadow: 0 0 20px rgba(56, 189, 248, 0.25);
+  background: #f0a800;
+  border-color: #f0a800;
+  box-shadow: 0 0 20px rgba(229, 152, 0, 0.35);
 }
 
 .btn-outline {
@@ -305,6 +318,13 @@ body {
   gap: 0.5rem;
   white-space: nowrap;
   flex-shrink: 0;
+  border-left: 2px solid rgba(229, 152, 0, 0.2);
+  padding-left: 1rem;
+}
+
+.ticker-item:first-child {
+  border-left: none;
+  padding-left: 0;
 }
 
 .ticker-label {
@@ -573,7 +593,7 @@ body {
 }
 
 .blocks-table tr:hover td {
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(229, 152, 0, 0.03);
 }
 
 .blocks-table td:nth-child(2) {
@@ -595,7 +615,7 @@ body {
 }
 
 .hash-link:hover {
-  color: #7dd3fc;
+  color: #f5c842;
   text-decoration: underline;
 }
 
@@ -719,7 +739,7 @@ body {
   letter-spacing: 0.08em;
   color: var(--accent);
   background: var(--accent-dim);
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  border: 1px solid rgba(229, 152, 0, 0.25);
   border-radius: 999px;
   padding: 0.2rem 0.55rem;
 }
@@ -913,6 +933,19 @@ body {
 .footer-brand {
   font-weight: 700;
   font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.footer-brand::after {
+  content: '';
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.6;
 }
 
 .footer-copy {
@@ -963,7 +996,7 @@ body {
 }
 
 .cross-link:hover {
-  color: #7dd3fc;
+  color: #f5c842;
   text-decoration: underline;
 }
 
@@ -985,13 +1018,13 @@ body {
   background: var(--accent-dim);
   padding: 0.2rem 0.5rem;
   border-radius: var(--radius-xs);
-  border: 1px solid rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(229, 152, 0, 0.2);
   transition: all var(--transition);
 }
 
 .abi-link:hover {
-  background: rgba(56, 189, 248, 0.2);
-  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(229, 152, 0, 0.2);
+  border-color: rgba(229, 152, 0, 0.35);
 }
 
 /* ── Fee Split ── */
@@ -1108,9 +1141,9 @@ body {
   left: 50%;
   transform: translateX(-50%);
   background: var(--accent);
-  color: var(--bg-0);
+  color: #0e0c09;
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 700;
   padding: 0.45rem 1rem;
   border-radius: var(--radius-sm);
   z-index: 200;

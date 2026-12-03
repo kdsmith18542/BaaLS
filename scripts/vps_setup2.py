@@ -1,8 +1,8 @@
-﻿import json, time, secrets, urllib.request
+﻿import json, time, secrets, urllib.request, os
 from nacl.signing import SigningKey
 
 VPS_URL = "http://127.0.0.1:18080"
-VPS_NODE_SK = "afd1fb8ddccc63ca29b2f11f371d9b959e1b07f217788ed04e2d1d18b50e7efd"
+VPS_NODE_SK = os.environ["BAALS_CONSENSUS_KEY_NODE1"]  # never commit plaintext keys
 VPS_NODE_PK = "0a82b7b0d6be0cde841d31fda2a0c9ceff7636c81332bc2ed9cc981f5f537abc"
 ALICE_PK = SigningKey(bytes.fromhex("aaaa000000000000000000000000000000000000000000000000000000000001")).verify_key.encode().hex()
 BOB_PK = SigningKey(bytes.fromhex("bbbb000000000000000000000000000000000000000000000000000000000002")).verify_key.encode().hex()

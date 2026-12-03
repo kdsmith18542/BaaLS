@@ -20,7 +20,7 @@ BaaLS is a local-first, embeddable blockchain runtime written in Rust. It is des
 - Crate: `baals`
 - Binary: `baalsd`
 - Default consensus: PoA
-- Default node/API port: `8080`
+- Default node/API port: `18080`
 - Health endpoint: `/health` (also `/api/v1/health`)
 - Storage backends: `sled` and `redb`
 
@@ -38,14 +38,14 @@ cargo build --release --locked
 ./target/release/baalsd node config init --output config.toml
 
 # Start a node
-./target/release/baalsd node start --data-dir ./data --port 8080
+./target/release/baalsd node start --data-dir ./data --port 18080
 ```
 
 In another terminal:
 
 ```bash
 # Health check
-curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:18080/health
 
 # Create a wallet (prompts for password)
 ./target/release/baalsd wallet create --name alice
@@ -54,8 +54,21 @@ curl http://127.0.0.1:8080/health
 ./target/release/baalsd query head --data-dir ./data
 ```
 
-## CLI Overview
+## Port configuration
 
+API listen port precedence (highest wins):
+
+1. `--port` flag on `node start`
+2. `BAALS_PORT` env var
+3. config file `node.port`
+4. default `18080`
+
+Omitting `--port` honors the env/file chain; passing it always wins.
+The health endpoint port is independent: `BAALS_HEALTH_PORT` env /
+`node.health_port` (default `18080`). WebSocket port is `node.ws_port`
+(default `8081`).
+
+## CLI Overview
 Top-level command groups:
 
 - `node`: start/stop/status/config/backup/restore
@@ -147,7 +160,7 @@ Then open `http://127.0.0.1:4173`.
 
 The explorer is wired to:
 
-- HTTP API: `http://127.0.0.1:8080` (default)
+- HTTP API: `http://127.0.0.1:18080` (default)
 - WS API: `ws://127.0.0.1:8081` (default)
 
 Both endpoints are configurable in the UI and persisted in browser local storage.

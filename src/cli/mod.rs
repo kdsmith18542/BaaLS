@@ -94,7 +94,7 @@ pub enum KeyCommands {
 #[derive(Subcommand)]
 pub enum ApiCommands {
     Token {
-        #[arg(short, long, default_value = "http://localhost:8080")]
+        #[arg(short, long, default_value = "http://localhost:18080")]
         endpoint: String,
         #[arg(long)]
         private_key: String,
@@ -102,13 +102,13 @@ pub enum ApiCommands {
         ttl_seconds: u64,
     },
     Health {
-        #[arg(short, long, default_value = "http://localhost:8080")]
+        #[arg(short, long, default_value = "http://localhost:18080")]
         endpoint: String,
     },
     Submit {
         #[arg(short, long)]
         file: PathBuf,
-        #[arg(short, long, default_value = "http://localhost:8080")]
+        #[arg(short, long, default_value = "http://localhost:18080")]
         endpoint: String,
         #[arg(short, long)]
         token: String,
@@ -122,7 +122,7 @@ pub enum ApiCommands {
         gas_limit: u64,
         #[arg(long)]
         init_hex: Option<String>,
-        #[arg(short, long, default_value = "http://localhost:8080")]
+        #[arg(short, long, default_value = "http://localhost:18080")]
         endpoint: String,
         #[arg(short, long)]
         token: String,
@@ -134,7 +134,7 @@ pub enum ApiCommands {
         method: String,
         #[arg(short, long)]
         args: Option<String>,
-        #[arg(short, long, default_value = "http://localhost:8080")]
+        #[arg(short, long, default_value = "http://localhost:18080")]
         endpoint: String,
         #[arg(short, long)]
         token: Option<String>,

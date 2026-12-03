@@ -39,7 +39,7 @@ class BaaLSClient:
     Parameters
     ----------
     base_url : str
-        Node URL, e.g. ``"https://198.71.49.148:18080"`` or ``"http://127.0.0.1:8080"``.
+        Node URL, e.g. ``"https://$BAALS_VPS_HOST:18080"`` or ``"http://127.0.0.1:18080"``.
     node_keypair : Keypair | None
         Signing identity for JWT auth.  Required for write operations.
     verify_ssl : bool

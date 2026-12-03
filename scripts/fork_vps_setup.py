@@ -1,9 +1,9 @@
 """Setup VPS side of fork: create accounts, add local signer, submit divergent tx."""
-import json, time, secrets, struct, hashlib, urllib.request
+import json, time, secrets, struct, hashlib, urllib.request, os
 from nacl.signing import SigningKey
 
 VPS_URL = "http://127.0.0.1:18080"
-VPS_NODE_SK = "afd1fb8ddccc63ca29b2f11f371d9b959e1b07f217788ed04e2d1d18b50e7efd"
+VPS_NODE_SK = os.environ["BAALS_CONSENSUS_KEY_NODE1"]  # never commit plaintext keys
 VPS_NODE_PK = "0a82b7b0d6be0cde841d31fda2a0c9ceff7636c81332bc2ed9cc981f5f537abc"
 LOCAL_NODE_PK = "0dcc7432a97fbd69368cc7a865d0e2c42a4a9312b4f06e532e7de33c5ac349b0"
 ALICE_SK = "aaaa000000000000000000000000000000000000000000000000000000000001"

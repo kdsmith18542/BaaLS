@@ -1,11 +1,17 @@
-/* ── Config ── */
+/* ── Config ──
+ * Ecosystem hosts (2026-12-03 probe): DNS resolves to 40.160.34.83 but TLS on
+ * 443 fails the handshake (alert internal error; port 80 only 308-redirects),
+ * so HTTPS fetches fail and the UI degrades to "unknown/offline". Marked
+ * PARKED until the VPS Caddy terminates valid certs for these names. All three
+ * stay user-overridable via the Config panel / localStorage (STORAGE_KEY).
+ */
 const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 const defaults = {
   api: isLocal ? "http://127.0.0.1:18080" : window.location.origin,
   ws: isLocal ? "ws://127.0.0.1:18081" : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
-  chrono: "https://chrono.baals.network",
-  resurge: "https://resurge.baals.network",
-  canvas: "https://canvas.baals.network",
+  chrono: "https://chrono.baals.network", // PARKED: TLS handshake fails, see above
+  resurge: "https://resurge.baals.network", // PARKED: TLS handshake fails, see above
+  canvas: "https://canvas.baals.network", // PARKED: TLS handshake fails, see above
 };
 const STORAGE_KEY = "baals-cfg-v2";
 const ORACLE_CHAIN_CANDIDATES = ["bitcoin", "bitcoin-light", "dogecoin", "litecoin", "ethereum"];

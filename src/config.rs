@@ -78,6 +78,8 @@ pub enum StorageBackend {
     #[default]
     Sled,
     Redb,
+    /// High-performance RocksDB backend (requires `--features rocks` build).
+    Rocks,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,10 +235,15 @@ fn default_data_dir() -> String {
     "./data".to_string()
 }
 fn default_node_port() -> u16 {
-    8080
+    // Tail of the API-port precedence chain (see `node start --help`):
+    // explicit --port flag (resolved in handle_node) > BAALS_PORT env >
+    // config file `node.port` > 18080. Config::load replaces this default
+    // with the file value when set; otherwise the env var applies.
+    // (Health port is independent: BAALS_HEALTH_PORT / node.health_port.)
+    std::env::var("BAALS_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(18080)
 }
 fn default_health_port() -> u16 {
-    8080
+    std::env::var("BAALS_HEALTH_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(18080)
 }
 fn default_mempool_limit() -> usize {
     10000
@@ -581,6 +588,7 @@ impl Config {
                 self.storage.backend = match value.to_lowercase().as_str() {
                     "sled" => StorageBackend::Sled,
                     "redb" => StorageBackend::Redb,
+                    "rocks" | "rocksdb" => StorageBackend::Rocks,
                     _ => return Err(ConfigError::Invalid(format!("Unknown backend: {}", value))),
                 }
             }

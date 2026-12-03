@@ -1,5 +1,5 @@
-# Stage 1: Build
-FROM rust:1.70-slim AS builder
+# Stage 1: Build (pinned to match chrononode builder; edition 2021 + wasmtime 43 need >=1.75)
+FROM rust:1.95-slim-bookworm AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=builder /app/target/release/baalsd /usr/local/bin/baalsd
 RUN mkdir -p /data && chown -R baals:baals /data && chmod 0700 /data
 VOLUME /data
-EXPOSE 8080
+EXPOSE 18080
 USER baals
 ENTRYPOINT ["/usr/local/bin/baalsd"]
 CMD ["node", "start", "--data-dir", "/data"]

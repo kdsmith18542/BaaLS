@@ -17,6 +17,8 @@ use crate::{
     PoAConsensus, PublicKey, RedbStorage, Runtime, SledStorage, Storage, SyncLayer, SyncWrapper,
     TlsConfig, Transaction,
 };
+#[cfg(feature = "rocks")]
+use crate::rocksdb_storage::RocksDbStorage;
 
 use crate::cli::{parse_pubkey, text_or_json};
 
@@ -27,8 +29,12 @@ pub enum NodeCommands {
         config: Option<PathBuf>,
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        #[arg(short, long, default_value = "8080")]
-        port: u16,
+        /// API listen port. Precedence: explicit --port flag > BAALS_PORT env
+        /// > config file `node.port` > default 18080. Omit the flag to honor
+        /// the env/file chain; passing it always wins. (Health endpoint port
+        /// is separate: BAALS_HEALTH_PORT env / `node.health_port`, 18080.)
+        #[arg(short, long)]
+        port: Option<u16>,
         #[arg(long, default_value_t = false)]
         daemon: bool,
         #[arg(long, hide = true, default_value_t = false)]
@@ -201,6 +207,10 @@ pub fn build_runtime(
         StorageBackend::Redb => {
             AnyStorage::Redb(RedbStorage::new(data_dir).map_err(|e| e.to_string())?)
         }
+        #[cfg(feature = "rocks")]
+        StorageBackend::Rocks => {
+            AnyStorage::Rocks(RocksDbStorage::new(data_dir).map_err(|e| e.to_string())?)
+        }
         _ => AnyStorage::Sled(SledStorage::new(data_dir)?),
     };
 
@@ -279,6 +289,10 @@ pub fn build_runtime(
     };
 
     consensus.load_authorized_signers_from_storage(&storage)?;
+    storage.set_storage_metadata(
+        "primary_signer",
+        &hex::encode(public_key.to_bytes()),
+    )?;
 
     let contract_engine = BaaLSContractEngine::new(storage.clone())?;
 
@@ -1744,6 +1758,33 @@ gas_used_per_block {}\n",
                                     .verify_chrononode_signature()
                                     .map_err(|e| format!("ChronoNode signature invalid: {}", e))?;
 
+                                proof
+                                    .validate_dormancy_threshold()
+                                    .map_err(|e| format!("dormancy threshold invalid: {}", e))?;
+
+                                let ns_id = ContractId::from_bytes(&oracle_namespace_id());
+                                let storage_key =
+                                    attestation_storage_key(&proof.chain_id, &proof.address);
+                                if let Some(existing_raw) =
+                                    runtime.storage().contract_storage_read(&ns_id, &storage_key)?
+                                {
+                                    if let Ok(existing) =
+                                        serde_json::from_slice::<crate::oracle::OracleAttestation>(
+                                            &existing_raw,
+                                        )
+                                    {
+                                        if existing.proof.current_block >= proof.current_block {
+                                            return Err(format!(
+                                                "attestation already exists for {}:{} at block {}",
+                                                proof.chain_id,
+                                                proof.address,
+                                                existing.proof.current_block
+                                            )
+                                            .into());
+                                        }
+                                    }
+                                }
+
                                 // Get current BaaLS chain anchor
                                 let (block_index, block_hash) = runtime
                                     .storage()
@@ -2172,13 +2213,17 @@ pub fn handle_node(
                     .arg("start")
                     .arg("--data-dir")
                     .arg(&data_dir)
-                    .arg("--port")
-                    .arg(port.to_string())
                     .arg("--storage-backend")
                     .arg(backend)
                     .arg("--listen")
                     .arg(&listen)
                     .arg("--foreground-internal");
+                // Forward an explicit --port only; otherwise the child
+                // re-resolves the same precedence chain (flag > BAALS_PORT
+                // env > config file > 18080) on its own.
+                if let Some(p) = port {
+                    cmd.arg("--port").arg(p.to_string());
+                }
                 if let Some(cfg) = &config {
                     cmd.arg("--config").arg(cfg);
                 }
@@ -2217,9 +2262,14 @@ pub fn handle_node(
                 ));
             }
 
-            info!("Starting BaaLS node on port {} data={:?}", port, data_dir);
             let cfg = Config::load(config.as_deref())
                 .map_err(|e| format!("Failed to load config: {}", e))?;
+            // Port precedence: explicit --port flag > BAALS_PORT env >
+            // config file `node.port` > default 18080. The env/file/default
+            // tail is already folded into cfg.node.port by default_node_port,
+            // so an absent flag simply honors the loaded config.
+            let port = port.unwrap_or(cfg.node.port);
+            info!("Starting BaaLS node on port {} data={:?}", port, data_dir);
             if !cfg.network.tls_enabled && (!peer.is_empty() || _mdns) {
                 log::warn!(
                     "Plain (non-TLS) P2P networking is insecure. \
@@ -2447,6 +2497,8 @@ pub fn handle_node(
             };
             let storage_res: Result<AnyStorage, Box<dyn std::error::Error>> = match backend {
                 "redb" => RedbStorage::new(&data_dir).map(AnyStorage::Redb).map_err(|e| e.into()),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => RocksDbStorage::new(&data_dir).map(AnyStorage::Rocks).map_err(|e| e.into()),
                 _ => SledStorage::new(&data_dir).map(AnyStorage::Sled).map_err(|e| e.into()),
             };
 
@@ -2515,6 +2567,8 @@ pub fn handle_node(
         NodeCommands::Backup { data_dir, output } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             storage.backup_to(&output)?;
@@ -2527,6 +2581,8 @@ pub fn handle_node(
         NodeCommands::Restore { data_dir, input } => {
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                #[cfg(feature = "rocks")]
+                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             storage.restore_from(&input)?;
