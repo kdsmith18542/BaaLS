@@ -882,7 +882,9 @@ impl EVMSubmitter {
             &self.signing_key,
             nonce,
             gas_price,
-            500_000,
+            // 500k was below the fresh registry's measured 486,532 gas plus margin;
+            // give the claim path room for policy/epoch accounting and the mint.
+            1_500_000,
             &self.config.legacy_claim_registry,
             &calldata,
             self.config.evm_chain_id,
@@ -925,7 +927,7 @@ impl EVMSubmitter {
             &self.signing_key,
             nonce,
             gas_price,
-            800_000,
+            1_500_000,
             &self.config.legacy_claim_registry,
             &calldata,
             self.config.evm_chain_id,
