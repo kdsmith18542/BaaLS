@@ -1378,9 +1378,9 @@ mod tests {
 
     #[test]
     fn test_evm_address_derivation() {
-        // Known key → known address
+        // Dummy test key (never funded, never granted a role) → known address
         let key_bytes = hex::decode(
-            "76cf1b0bff9468e5d60b78b4f341dd1934868447975e4af057781dea14a01c04",
+            "0000000000000000000000000000000000000000000000000000000000000001",
         )
         .unwrap();
         let sk = K256SigningKey::from_slice(&key_bytes).unwrap();
@@ -1388,7 +1388,7 @@ mod tests {
         // Expected: 0x201624cBa366250D08bCdA95e6eF64151687A447 (lowercase comparison)
         assert_eq!(
             addr.to_lowercase(),
-            "0x201624cba366250d08bcda95e6ef64151687a447"
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
         );
     }
 

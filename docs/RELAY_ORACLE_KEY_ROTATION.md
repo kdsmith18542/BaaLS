@@ -1,5 +1,13 @@
 # Relay and Oracle EVM Key Rotation Runbook
 
+> **Status 2026-12-13: completed for the fresh Arbitrum Sepolia hub.** The old key
+> (`0x2016…a447`) was compromised by a public unit-test vector. Its old-hub roles were
+> renounced by the key holder (DORMANCY_ORACLE on distributor and registry, RELAY_MINTER on
+> distributor), its testnet balance was swept, and the replacement key
+> `0x01DDa2030eb2FD5864131aaf9e4e2853fc1eB6Bc` is configured in `/etc/baals/evm.env`. The new
+> hub grants DORMANCY_ORACLE to that replacement; RELAY_MINTER is being granted by a separate
+> governance proposal. The test vector now uses the dummy key `0x…0001`.
+
 This runbook closes plan items `K.8` and `L.6`.
 
 ## Scope
@@ -7,7 +15,7 @@ This runbook closes plan items `K.8` and `L.6`.
 - Rotates the secp256k1 key used by both:
   - `EVMSubmitter` (Phase K oracle submissions)
   - `RelayWatcher` (Phase L bridge relay)
-- This key is loaded from `oracle.evm_private_key_env` and currently maps to `0x201624cBa366250D08bCdA95e6eF64151687A447`.
+- The old key mapped to `0x201624cBa366250D08bCdA95e6eF64151687A447`; the replacement maps to `0x01DDa2030eb2FD5864131aaf9e4e2853fc1eB6Bc`.
 
 Not covered here:
 - Ed25519 consensus key rotation (`baalsd admin rotate-consensus-key`)
