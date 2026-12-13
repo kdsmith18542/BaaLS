@@ -574,6 +574,12 @@ pub struct SubmissionState {
 }
 
 impl SubmissionState {
+    /// A newer proof for the same chain/address replaces the stored attestation;
+    /// its `evm_tx_hash` is empty until the submitter writes one.
+    fn is_replaced_by(&self, attestation: &OracleAttestation) -> bool {
+        self.evm_tx_hash.is_some() && attestation.evm_tx_hash.is_none()
+    }
+
     fn is_eligible_for_retry(&self) -> bool {
         if self.status == "confirmed" {
             return false;
@@ -677,7 +683,7 @@ impl EVMSubmitter {
             for address in addresses {
                 let state_key = format!("evm:submission:{}:{}", chain_id, address);
 
-                let state = states.get(&state_key).cloned().unwrap_or(SubmissionState {
+                let mut state = states.get(&state_key).cloned().unwrap_or(SubmissionState {
                     chain_id: chain_id.clone(),
                     address: address.clone(),
                     submitted_at_block: 0,
@@ -687,13 +693,6 @@ impl EVMSubmitter {
                     last_attempt_time: 0,
                 });
 
-                if state.status == "confirmed" {
-                    continue;
-                }
-                if state.attempts > 0 && !state.is_eligible_for_retry() {
-                    continue;
-                }
-
                 let attest_key =
                     crate::oracle::attestation_storage_key(&chain_id, &address);
                 let attest_raw = storage.contract_storage_read(&oracle_ns, &attest_key)?;
@@ -701,6 +700,28 @@ impl EVMSubmitter {
                     Some(raw) => serde_json::from_slice(&raw)?,
                     None => continue,
                 };
+
+                // A new proof for the same address replaces the stored attestation. The
+                // in-memory state still points at the previous tx (often already confirmed),
+                // so reset it instead of skipping the replacement forever.
+                if state.is_replaced_by(&attestation) {
+                    state = SubmissionState {
+                        chain_id: chain_id.clone(),
+                        address: address.clone(),
+                        submitted_at_block: 0,
+                        evm_tx_hash: None,
+                        status: "pending".to_string(),
+                        attempts: 0,
+                        last_attempt_time: 0,
+                    };
+                }
+
+                if state.status == "confirmed" {
+                    continue;
+                }
+                if state.attempts > 0 && !state.is_eligible_for_retry() {
+                    continue;
+                }
 
                 // If a tx was already submitted (persisted in attestation), check receipt before retrying.
                 if let Some(ref existing_tx) = attestation.evm_tx_hash {
@@ -1355,6 +1376,54 @@ mod tests {
         assert_eq!(rlp_encode_uint(0x7f), vec![0x7f]);
         assert_eq!(rlp_encode_uint(0x80), vec![0x81, 0x80]);
         assert_eq!(rlp_encode_uint(256), vec![0x82, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn test_replaced_attestation_resets_submission_state() {
+        let mut state = SubmissionState {
+            chain_id: "bitcoin".to_string(),
+            address: "1Enjoy1C4bYBr3tN4sMKxvvJDqG8NkdR4Z".to_string(),
+            submitted_at_block: 0,
+            evm_tx_hash: Some("0xold".to_string()),
+            status: "confirmed".to_string(),
+            attempts: 1,
+            last_attempt_time: 0,
+        };
+        let proof = crate::oracle::DormancyProof {
+            version: "chrononode:dormancy:v1".to_string(),
+            chain_id: "bitcoin".to_string(),
+            address: state.address.clone(),
+            dormant_since_block: 507_152,
+            current_block: 980_054,
+            threshold_blocks: 262_800,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: Some("0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E".to_string()),
+            claim_type: 5,
+            confidence_tier: 2,
+            source_tx_hash: None,
+            zk_proof: None,
+            public_inputs: None,
+        };
+        let attestation = crate::oracle::OracleAttestation {
+            proof,
+            baals_pubkey: String::new(),
+            baals_signature: "b".repeat(128),
+            attested_at_block: 0,
+            baals_block_hash: String::new(),
+            attestation_id: String::new(),
+            claim_id: None,
+            evm_tx_hash: None,
+            baals_tx_hash: None,
+            proof_hash: None,
+            status: "pending".to_string(),
+            created_at: 0,
+            submitted_at: None,
+            error: None,
+        };
+        assert!(state.is_replaced_by(&attestation));
+        state.evm_tx_hash = None;
+        assert!(!state.is_replaced_by(&attestation));
     }
 
     #[test]
