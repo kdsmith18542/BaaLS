@@ -554,6 +554,7 @@ fn spawn_health_server(
     bind_addr: String,
     node_public_key: PublicKey,
     node_signing_key: ed25519_dalek::SigningKey,
+    attest_policy: Option<std::sync::Arc<crate::oracle::AttestPolicy>>,
     tls: Option<tiny_http::SslConfig>,
     health_only: bool,
     ws_port: u16,
@@ -1736,7 +1737,7 @@ gas_used_per_block {}\n",
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 use crate::oracle::{
                                     attestation_storage_key, chain_index_key, chains_storage_key,
-                                    oracle_namespace_id, sign_attestation, DormancyProof,
+                                    oracle_namespace_id, DormancyProof,
                                 };
                                 use crate::ContractId;
 
@@ -1753,10 +1754,15 @@ gas_used_per_block {}\n",
                                     return Err("missing address".into());
                                 }
 
-                                // Verify ChronoNode's signature on the proof (required)
-                                proof
-                                    .verify_chrononode_signature()
-                                    .map_err(|e| format!("ChronoNode signature invalid: {}", e))?;
+                                // The attestation policy pins which ChronoNode keys are trusted
+                                // and whether unbound v1 proofs are accepted. No policy (bad
+                                // config) means nothing is attested.
+                                let policy = attest_policy.as_ref().ok_or(
+                                    "oracle attestation policy is misconfigured; see node log",
+                                )?;
+                                policy
+                                    .verify_proof(&proof)
+                                    .map_err(|e| format!("proof refused: {}", e))?;
 
                                 proof
                                     .validate_dormancy_threshold()
@@ -1793,12 +1799,9 @@ gas_used_per_block {}\n",
                                     .unwrap_or((0, [0u8; 32]));
 
                                 // Sign with BaaLS node key
-                                let attestation = sign_attestation(
-                                    proof.clone(),
-                                    &node_signing_key,
-                                    block_index,
-                                    block_hash,
-                                );
+                                let attestation = policy
+                                    .sign(proof.clone(), &node_signing_key, block_index, block_hash)
+                                    .map_err(|e| format!("attestation signing failed: {}", e))?;
 
                                 // Persist in oracle namespace (contract storage)
                                 let ns_id = ContractId::from_bytes(&oracle_namespace_id());
@@ -2338,8 +2341,30 @@ pub fn handle_node(
             crate::ws_server::start_ws_server(ws_bind, ws_rx, runtime.is_running_handle());
             info!("WebSocket server started on ws://127.0.0.1:{}", cfg.node.ws_port);
 
+            // Oracle attestation policy: pinned ChronoNode keys, v1/v2 proof rules and the
+            // optional ML-DSA-65 co-signing key. Built once and shared with the API server.
+            let attest_policy = match crate::oracle::AttestPolicy::from_config(&cfg.oracle) {
+                Ok(p) => {
+                    if p.trusted_signer_count() == 0 {
+                        log::warn!(
+                            "[Oracle] oracle.trusted_chrononode_pubkeys is empty — /api/v1/oracle/attest will refuse every proof"
+                        );
+                    }
+                    Some(std::sync::Arc::new(p))
+                }
+                Err(e) => {
+                    log::error!(
+                        "[Oracle] Attestation policy invalid: {} — attestation endpoint disabled",
+                        e
+                    );
+                    None
+                }
+            };
+
             // K.5 — EVMSubmitter background task
-            if let Some(submitter) = crate::evm_submitter::EVMSubmitter::new(cfg.oracle.clone()) {
+            if let Some(submitter) = crate::evm_submitter::EVMSubmitter::new(cfg.oracle.clone())
+                .map(|s| s.with_attestation_key(node_signing_key.verifying_key().to_bytes()))
+            {
                 let storage_for_evm = runtime.storage().clone();
                 std::thread::spawn(move || {
                     let rt = tokio::runtime::Builder::new_current_thread()
@@ -2350,8 +2375,7 @@ pub fn handle_node(
                 });
                 info!("[EVM] EVMSubmitter background task started");
             } else if cfg.oracle.enabled {
-                log::warn!("[EVM] Oracle enabled but {} env var not set — EVMSubmitter disabled",
-                    cfg.oracle.evm_private_key_env);
+                log::warn!("[EVM] Oracle enabled but EVMSubmitter is misconfigured (see earlier log) — disabled");
             }
 
             // L.1-L.4 — RelayWatcher background task (BaaLS relay bridge)
@@ -2392,6 +2416,7 @@ pub fn handle_node(
                     health_bind,
                     node_public_key,
                     node_signing_key.clone(),
+                    attest_policy.clone(),
                     None,
                     true,
                     cfg.node.ws_port,
@@ -2401,6 +2426,7 @@ pub fn handle_node(
                     api_bind.clone(),
                     node_public_key,
                     node_signing_key,
+                    attest_policy,
                     Some(tiny_http::SslConfig { certificate: cert_bytes, private_key: key_bytes }),
                     false,
                     cfg.node.ws_port,
@@ -2412,6 +2438,7 @@ pub fn handle_node(
                     api_bind.clone(),
                     node_public_key,
                     node_signing_key,
+                    attest_policy,
                     None,
                     false,
                     cfg.node.ws_port,

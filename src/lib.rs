@@ -43,6 +43,8 @@ pub mod runtime;
 pub mod sdk;
 /// Storage abstraction, Sled-based and Redb-based implementations
 pub mod storage;
+/// Off-chain signing limits for the EVM submitter and relay keys
+pub mod submit_guard;
 /// Optional peer-to-peer sync layer
 pub mod sync;
 /// Core types and data structures (accounts, blocks, transactions, etc.)

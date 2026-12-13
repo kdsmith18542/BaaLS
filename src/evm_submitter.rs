@@ -9,8 +9,9 @@
 /// Transaction signing uses the secp256k1 key from the `evm_private_key_env` env var.
 /// The corresponding address must hold DORMANCY_ORACLE_ROLE on RewardDistributor.
 use crate::config::{OracleConfig, RelayConfig};
-use crate::oracle::OracleAttestation;
+use crate::oracle::{AttestPolicy, DormancyProof, OracleAttestation};
 use crate::storage::Storage;
+use crate::submit_guard::{SpendLimiter, SubmitLimits};
 use crate::ContractId;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
 use k256::ecdsa::signature::hazmat::PrehashSigner;
@@ -45,6 +46,44 @@ fn submit_zk_dormancy_selector() -> [u8; 4] {
     let sig = b"submitZkDormancyClaim(bytes,bytes,string,uint64,uint64,uint64,(bytes32,bytes32,address,bytes32,bytes32,uint8,uint8,uint256,uint256,uint256,uint256))";
     let h = keccak256(sig);
     [h[0], h[1], h[2], h[3]]
+}
+
+/// Dormancy window of a claim in seconds, from its block range and chain.
+fn claim_dormancy_seconds(proof: &DormancyProof) -> u64 {
+    let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
+    let chain = proof.chain_id.to_lowercase();
+    let block_time = if chain.contains("bitcoin") || chain.contains("btc") { 600 } else { 60 };
+    blocks.saturating_mul(block_time)
+}
+
+/// Reward (wei) the submitter asks the registry to mint for a claim. This is the
+/// amount the off-chain signing limits are charged with.
+fn claim_reward_wei(proof: &DormancyProof) -> u128 {
+    let dormancy_seconds = claim_dormancy_seconds(proof);
+    let base_reward: u64 = 1000;
+    let conf_mult = match proof.claim_type {
+        2 => 1.10, // BurnProof
+        3 => 0.90, // LockProof
+        8 => 1.00, // ZkDormancyProof
+        1 => 1.00, // TransferToVault
+        4 => 0.80, // SignatureDormancyProof
+        5 => 0.60, // PublicRpcEvidenceProof
+        6 => 0.40, // ExplorerEvidenceProof
+        _ => 1.00,
+    };
+    let dorm_mult = if dormancy_seconds >= 315_360_000 {
+        3.0
+    } else if dormancy_seconds >= 157_680_000 {
+        2.0
+    } else if dormancy_seconds >= 94_608_000 {
+        1.5
+    } else if dormancy_seconds >= 31_536_000 {
+        1.0
+    } else {
+        0.5
+    };
+    let reward_tokens = (base_reward as f64 * conf_mult * dorm_mult) as u128;
+    reward_tokens * crate::submit_guard::WEI_PER_TOKEN
 }
 
 /// ABI-encode a call to LegacyClaimRegistry.submitLegacyClaim. Returns selector + encoded args.
@@ -105,43 +144,12 @@ fn encode_submit_legacy_claim(
     timestamp_slot[24..].copy_from_slice(&attestation.created_at.to_be_bytes());
 
     // 9. dormancySeconds: uint256
-    let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
-    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin") || proof.chain_id.to_lowercase().contains("btc") {
-        600
-    } else if proof.chain_id.to_lowercase().contains("doge") {
-        60
-    } else {
-        60
-    };
-    let dormancy_seconds = blocks.saturating_mul(block_time);
+    let dormancy_seconds = claim_dormancy_seconds(proof);
     let mut dormancy_slot = [0u8; 32];
     dormancy_slot[24..].copy_from_slice(&dormancy_seconds.to_be_bytes());
 
     // 10. rewardAmount: uint256
-    let base_reward: u64 = 1000;
-    let conf_mult = match proof.claim_type {
-        2 => 1.10, // BurnProof
-        3 => 0.90, // LockProof
-        8 => 1.00, // ZkDormancyProof
-        1 => 1.00, // TransferToVault
-        4 => 0.80, // SignatureDormancyProof
-        5 => 0.60, // PublicRpcEvidenceProof
-        6 => 0.40, // ExplorerEvidenceProof
-        _ => 1.00,
-    };
-    let dorm_mult = if dormancy_seconds >= 315_360_000 {
-        3.0
-    } else if dormancy_seconds >= 157_680_000 {
-        2.0
-    } else if dormancy_seconds >= 94_608_000 {
-        1.5
-    } else if dormancy_seconds >= 31_536_000 {
-        1.0
-    } else {
-        0.5
-    };
-    let reward_tokens = (base_reward as f64 * conf_mult * dorm_mult) as u128;
-    let reward_wei = reward_tokens * 1_000_000_000_000_000_000;
+    let reward_wei = claim_reward_wei(proof);
     let mut reward_slot = [0u8; 32];
     reward_slot[16..].copy_from_slice(&reward_wei.to_be_bytes());
 
@@ -246,43 +254,12 @@ fn encode_submit_zk_dormancy(
     timestamp_slot[24..].copy_from_slice(&attestation.created_at.to_be_bytes());
 
     // 9. dormancySeconds: uint256
-    let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
-    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin") || proof.chain_id.to_lowercase().contains("btc") {
-        600
-    } else if proof.chain_id.to_lowercase().contains("doge") {
-        60
-    } else {
-        60
-    };
-    let dormancy_seconds = blocks.saturating_mul(block_time);
+    let dormancy_seconds = claim_dormancy_seconds(proof);
     let mut dormancy_slot = [0u8; 32];
     dormancy_slot[24..].copy_from_slice(&dormancy_seconds.to_be_bytes());
 
     // 10. rewardAmount: uint256
-    let base_reward: u64 = 1000;
-    let conf_mult = match proof.claim_type {
-        2 => 1.10, // BurnProof
-        3 => 0.90, // LockProof
-        8 => 1.00, // ZkDormancyProof
-        1 => 1.00, // TransferToVault
-        4 => 0.80, // SignatureDormancyProof
-        5 => 0.60, // PublicRpcEvidenceProof
-        6 => 0.40, // ExplorerEvidenceProof
-        _ => 1.00,
-    };
-    let dorm_mult = if dormancy_seconds >= 315_360_000 {
-        3.0
-    } else if dormancy_seconds >= 157_680_000 {
-        2.0
-    } else if dormancy_seconds >= 94_608_000 {
-        1.5
-    } else if dormancy_seconds >= 31_536_000 {
-        1.0
-    } else {
-        0.5
-    };
-    let reward_tokens = (base_reward as f64 * conf_mult * dorm_mult) as u128;
-    let reward_wei = reward_tokens * 1_000_000_000_000_000_000;
+    let reward_wei = claim_reward_wei(proof);
     let mut reward_slot = [0u8; 32];
     reward_slot[16..].copy_from_slice(&reward_wei.to_be_bytes());
 
@@ -601,6 +578,80 @@ pub struct EVMSubmitter {
     signing_key: K256SigningKey,
     evm_address: String,
     submission_states: Arc<tokio::sync::Mutex<HashMap<String, SubmissionState>>>,
+    /// Re-checks every stored attestation before the key signs a claim for it.
+    policy: AttestPolicy,
+    /// This node's ed25519 attestation key. Claims are only signed for attestations
+    /// that this key produced; unset means nothing is submitted.
+    baals_pubkey: Option<[u8; 32]>,
+    /// Off-chain ceiling on what this key may ask the registry to mint.
+    limiter: std::sync::Mutex<SpendLimiter>,
+}
+
+/// Default ledger paths for the signing limits, beside the relay state file.
+pub const DEFAULT_ORACLE_SPEND_STATE: &str = "/var/lib/baals/oracle_spend_state.json";
+pub const DEFAULT_RELAY_SPEND_STATE: &str = "/var/lib/baals/relay_spend_state.json";
+
+/// Builds a spend limiter from config, logging why if it can't (callers then refuse to start).
+fn build_limiter(label: &str, limits: &SubmitLimits, default_path: &str) -> Option<SpendLimiter> {
+    let path = if limits.state_path.trim().is_empty() {
+        default_path.to_string()
+    } else {
+        limits.state_path.clone()
+    };
+    match SpendLimiter::new(limits.clone(), Some(std::path::Path::new(&path))) {
+        Ok(l) => {
+            info!(
+                "[{}] Signing limits: {} tokens/tx, {} tokens and {} txs per {}s window (ledger {})",
+                label,
+                limits.max_tokens_per_tx,
+                limits.max_tokens_per_window,
+                limits.max_txs_per_window,
+                limits.window_secs,
+                path
+            );
+            Some(l)
+        }
+        Err(e) => {
+            error!(
+                "[{}] Signing limits invalid or ledger unreadable: {} — worker disabled",
+                label, e
+            );
+            None
+        }
+    }
+}
+
+/// Reads a secp256k1 key from an env var, logging (not printing) failures.
+fn load_evm_key(label: &str, env_name: &str) -> Option<K256SigningKey> {
+    let key_hex = match std::env::var(env_name) {
+        Ok(k) => k,
+        Err(_) => {
+            warn!("[{}] Env var '{}' not set — worker disabled", label, env_name);
+            return None;
+        }
+    };
+    let key_bytes = match hex::decode(key_hex.trim().trim_start_matches("0x")) {
+        Ok(b) => b,
+        Err(_) => {
+            error!("[{}] Env var '{}' is not hex — worker disabled", label, env_name);
+            return None;
+        }
+    };
+    match K256SigningKey::from_slice(&key_bytes) {
+        Ok(k) => Some(k),
+        Err(_) => {
+            error!(
+                "[{}] Env var '{}' is not a valid secp256k1 key — worker disabled",
+                label, env_name
+            );
+            None
+        }
+    }
+}
+
+/// Stable id for a legacy claim, used so retries are not charged twice.
+fn claim_spend_id(proof: &DormancyProof) -> String {
+    format!("claim:{}:{}", proof.chain_id, proof.address)
 }
 
 impl EVMSubmitter {
@@ -610,17 +661,49 @@ impl EVMSubmitter {
         if !config.enabled {
             return None;
         }
-        let key_hex = std::env::var(&config.evm_private_key_env).ok()?;
-        let key_bytes = hex::decode(key_hex.trim()).ok()?;
-        let sk = K256SigningKey::from_slice(&key_bytes).ok()?;
+        let policy = match AttestPolicy::from_config(&config) {
+            Ok(p) => p,
+            Err(e) => {
+                error!("[EVM] Attestation policy invalid: {} — submitter disabled", e);
+                return None;
+            }
+        };
+        let limiter = build_limiter("EVM", &config.limits, DEFAULT_ORACLE_SPEND_STATE)?;
+        let sk = load_evm_key("EVM", &config.evm_private_key_env)?;
         let addr = evm_address(&sk);
-        info!("[EVM] Submitter initialized. Signing address: {}", addr);
+        info!(
+            "[EVM] Submitter initialized. Signing address: {} ({} pinned ChronoNode key(s))",
+            addr,
+            policy.trusted_signer_count()
+        );
         Some(Self {
             config,
             signing_key: sk,
             evm_address: addr,
             submission_states: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            policy,
+            baals_pubkey: None,
+            limiter: std::sync::Mutex::new(limiter),
         })
+    }
+
+    /// Sets the ed25519 key whose attestations this submitter may act on.
+    pub fn with_attestation_key(mut self, baals_pubkey: [u8; 32]) -> Self {
+        self.baals_pubkey = Some(baals_pubkey);
+        self
+    }
+
+    /// Every check that must pass before the EVM key signs a claim: the attestation
+    /// is ours and untampered, the ChronoNode signer is pinned, and the reward fits
+    /// inside the signing limits. Charges the limiter on success.
+    fn guard_claim(&self, attestation: &OracleAttestation) -> Result<(), String> {
+        let expected =
+            self.baals_pubkey.ok_or("no BaaLS attestation key set; refusing to submit")?;
+        self.policy.verify_for_submit(attestation, &expected)?;
+        let reward = claim_reward_wei(&attestation.proof);
+        let mut limiter =
+            self.limiter.lock().map_err(|_| "spend limiter lock poisoned".to_string())?;
+        limiter.try_consume_for(&claim_spend_id(&attestation.proof), reward, unix_now())
     }
 
     /// Background loop — polls every 30 s.
@@ -868,6 +951,7 @@ impl EVMSubmitter {
         attestation: &OracleAttestation,
         evm_wallet: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.guard_claim(attestation)?;
         let calldata = encode_submit_legacy_claim(attestation, evm_wallet)?;
 
         let nonce = get_nonce(&self.config.evm_rpc, &self.evm_address)?;
@@ -900,6 +984,7 @@ impl EVMSubmitter {
         groth16_proof: &[u8],
         public_inputs: &[u8],
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.guard_claim(attestation)?;
         let proof = &attestation.proof;
 
         let calldata = encode_submit_zk_dormancy(
@@ -1049,6 +1134,8 @@ pub struct RelayWatcher {
     oracle_cfg: OracleConfig,
     signing_key: K256SigningKey,
     evm_address: String,
+    /// Off-chain ceiling on what this key may ask mintForRelay to mint.
+    limiter: std::sync::Mutex<SpendLimiter>,
 }
 
 impl RelayWatcher {
@@ -1066,23 +1153,59 @@ impl RelayWatcher {
             warn!("[Relay] relay.enabled=true but oracle.reward_distributor or oracle.evm_rpc is empty — watcher disabled");
             return None;
         }
-        let key_hex = match std::env::var(&oracle_cfg.evm_private_key_env) {
-            Ok(k) => k,
-            Err(_) => {
-                warn!("[Relay] Env var '{}' not set — watcher disabled", oracle_cfg.evm_private_key_env);
-                return None;
+        let limiter = build_limiter("Relay", &relay_cfg.limits, DEFAULT_RELAY_SPEND_STATE)?;
+
+        // The relay key should not be the claim-submitter key: each holds a different
+        // hub role, and one leaked key should not open both mint paths.
+        let relay_env =
+            relay_cfg.evm_private_key_env.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let sk = match relay_env {
+            Some(env) => load_evm_key("Relay", env)?,
+            None => {
+                if oracle_cfg.require_split_keys {
+                    error!(
+                        "[Relay] oracle.require_split_keys is set but relay.evm_private_key_env is not — watcher disabled"
+                    );
+                    return None;
+                }
+                warn!(
+                    "[Relay] relay.evm_private_key_env not set; falling back to the oracle key '{}'. \
+                     One key then holds both RELAY_MINTER_ROLE and DORMANCY_ORACLE_ROLE — set a separate relay key.",
+                    oracle_cfg.evm_private_key_env
+                );
+                load_evm_key("Relay", &oracle_cfg.evm_private_key_env)?
             }
         };
-        let key_bytes = hex::decode(key_hex.trim()).ok()?;
-        let sk = K256SigningKey::from_slice(&key_bytes).ok()?;
         let addr = evm_address(&sk);
+        if oracle_cfg.require_split_keys {
+            if let Ok(oracle_key) = std::env::var(&oracle_cfg.evm_private_key_env) {
+                let same = hex::decode(oracle_key.trim().trim_start_matches("0x"))
+                    .ok()
+                    .and_then(|b| K256SigningKey::from_slice(&b).ok())
+                    .map(|k| evm_address(&k) == addr)
+                    .unwrap_or(false);
+                if same {
+                    error!(
+                        "[Relay] oracle.require_split_keys is set but the relay key is the oracle key ({}) — watcher disabled",
+                        addr
+                    );
+                    return None;
+                }
+            }
+        }
         info!(
             "[Relay] Watcher initialized. Signing address: {} — {} spoke(s): {}",
             addr,
             relay_cfg.spokes.len(),
             relay_cfg.spokes.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(", ")
         );
-        Some(Self { relay_cfg, oracle_cfg, signing_key: sk, evm_address: addr })
+        Some(Self {
+            relay_cfg,
+            oracle_cfg,
+            signing_key: sk,
+            evm_address: addr,
+            limiter: std::sync::Mutex::new(limiter),
+        })
     }
 
     /// Background poll loop — runs indefinitely.
@@ -1242,6 +1365,21 @@ impl RelayWatcher {
             staker, nonce_hex, sender_address, source_chain_id
         );
 
+        // Charge the off-chain limits before the key signs anything. A resend of the
+        // same event (same dedup key, same amount) is not charged twice.
+        let amount_wei = crate::submit_guard::u256_to_u128(&amount_slot)?;
+        {
+            let mut limiter =
+                self.limiter.lock().map_err(|_| "relay spend limiter lock poisoned")?;
+            if let Err(e) = limiter.try_consume_for(&dedup_key, amount_wei, unix_now()) {
+                warn!(
+                    "[Relay] Not signing mintForRelay for staker={} nonce={}: {}",
+                    staker, nonce_hex, e
+                );
+                return Err(e.into());
+            }
+        }
+
         let calldata = encode_mint_for_relay(
             &staker,
             &amount_slot,
@@ -1336,6 +1474,11 @@ mod tests {
             created_at: 1716600000,
             submitted_at: None,
             error: None,
+            binding_digest: None,
+            baals_binding_signature: None,
+            pq_scheme: None,
+            pq_pubkey: None,
+            pq_signature: None,
         };
         let calldata = encode_submit_legacy_claim(
             &attestation,
@@ -1344,6 +1487,96 @@ mod tests {
         .unwrap();
         // 4 (selector) + 11*32 (struct) + 32 (offset) + 32 (length) + 64 (sig) = 484
         assert_eq!(calldata.len(), 484, "unexpected calldata length: {}", calldata.len());
+    }
+
+    fn reward_test_proof(claim_type: u8, dormant_blocks: u64) -> DormancyProof {
+        DormancyProof {
+            version: "chrononode:v1".to_string(),
+            chain_id: "bitcoin".to_string(),
+            address: "1abc".to_string(),
+            dormant_since_block: 1_000,
+            current_block: 1_000 + dormant_blocks,
+            threshold_blocks: 1,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: None,
+            claim_type,
+            confidence_tier: 1,
+            source_tx_hash: None,
+            zk_proof: None,
+            public_inputs: None,
+        }
+    }
+
+    #[test]
+    fn reward_matches_registry_schedule() {
+        // 10 years of 600 s blocks → 3x; BurnProof → 1.1x; 1000 * 1.1 * 3 = 3300 tokens.
+        let p = reward_test_proof(2, 525_600);
+        assert_eq!(claim_reward_wei(&p), 3_300 * crate::submit_guard::WEI_PER_TOKEN);
+        // Under a year → 0.5x; ExplorerEvidence → 0.4x; 1000 * 0.4 * 0.5 = 200 tokens.
+        let p = reward_test_proof(6, 100);
+        assert_eq!(claim_reward_wei(&p), 200 * crate::submit_guard::WEI_PER_TOKEN);
+    }
+
+    #[test]
+    fn submitter_refuses_without_attestation_key_and_charges_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("spend.json");
+        let cfg = OracleConfig {
+            enabled: true,
+            limits: SubmitLimits {
+                max_tokens_per_tx: 5_000,
+                max_tokens_per_window: 5_000,
+                max_txs_per_window: 10,
+                window_secs: 3_600,
+                state_path: ledger.to_string_lossy().to_string(),
+            },
+            ..Default::default()
+        };
+        let policy = AttestPolicy::from_config(&cfg).unwrap();
+        let limiter = build_limiter("test", &cfg.limits, "/nonexistent").unwrap();
+        let sk = K256SigningKey::from_slice(
+            &hex::decode("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+                .unwrap(),
+        )
+        .unwrap();
+        let submitter = EVMSubmitter {
+            evm_address: evm_address(&sk),
+            config: cfg,
+            signing_key: sk,
+            submission_states: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            policy,
+            baals_pubkey: None,
+            limiter: std::sync::Mutex::new(limiter),
+        };
+        let att = OracleAttestation {
+            proof: reward_test_proof(2, 525_600),
+            baals_pubkey: String::new(),
+            baals_signature: String::new(),
+            attested_at_block: 1,
+            baals_block_hash: String::new(),
+            attestation_id: String::new(),
+            claim_id: None,
+            evm_tx_hash: None,
+            baals_tx_hash: None,
+            proof_hash: None,
+            status: "pending".to_string(),
+            created_at: 0,
+            submitted_at: None,
+            error: None,
+            binding_digest: None,
+            baals_binding_signature: None,
+            pq_scheme: None,
+            pq_pubkey: None,
+            pq_signature: None,
+        };
+        // No BaaLS key configured: refused before any limit is charged.
+        assert!(submitter.guard_claim(&att).is_err());
+        assert_eq!(submitter.limiter.lock().unwrap().window_usage(unix_now()), (0, 0));
+        // With a key but an unsigned attestation: still refused (no pinned signer, bad sigs).
+        let submitter = submitter.with_attestation_key([7u8; 32]);
+        assert!(submitter.guard_claim(&att).is_err());
+        assert_eq!(submitter.limiter.lock().unwrap().window_usage(unix_now()), (0, 0));
     }
 
     #[test]
@@ -1378,18 +1611,14 @@ mod tests {
 
     #[test]
     fn test_evm_address_derivation() {
-        // Known key → known address
-        let key_bytes = hex::decode(
-            "76cf1b0bff9468e5d60b78b4f341dd1934868447975e4af057781dea14a01c04",
-        )
-        .unwrap();
+        // Well-known public test key (Hardhat/Anvil account #0). Never put a key that
+        // holds a role on any deployed contract in source.
+        let key_bytes =
+            hex::decode("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+                .unwrap();
         let sk = K256SigningKey::from_slice(&key_bytes).unwrap();
         let addr = evm_address(&sk);
-        // Expected: 0x201624cBa366250D08bCdA95e6eF64151687A447 (lowercase comparison)
-        assert_eq!(
-            addr.to_lowercase(),
-            "0x201624cba366250d08bcda95e6ef64151687a447"
-        );
+        assert_eq!(addr.to_lowercase(), "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
     }
 
     // ── Phase L relay tests ───────────────────────────────────────────────────
