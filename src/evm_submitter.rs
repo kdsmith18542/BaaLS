@@ -1611,14 +1611,18 @@ mod tests {
 
     #[test]
     fn test_evm_address_derivation() {
-        // Well-known public test key (Hardhat/Anvil account #0). Never put a key that
-        // holds a role on any deployed contract in source.
-        let key_bytes =
-            hex::decode("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
-                .unwrap();
+        // Dummy test key (never funded, never granted a role) → known address
+        let key_bytes = hex::decode(
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .unwrap();
         let sk = K256SigningKey::from_slice(&key_bytes).unwrap();
         let addr = evm_address(&sk);
-        assert_eq!(addr.to_lowercase(), "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
+        // Expected: 0x201624cBa366250D08bCdA95e6eF64151687A447 (lowercase comparison)
+        assert_eq!(
+            addr.to_lowercase(),
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+        );
     }
 
     // ── Phase L relay tests ───────────────────────────────────────────────────

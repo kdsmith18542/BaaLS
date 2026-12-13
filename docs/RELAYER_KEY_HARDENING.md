@@ -26,9 +26,10 @@ On top of that:
 So a leaked key could mint up to whatever the hub's own caps allow, on both paths.
 
 > **The key for `0x201624cBa366250D08bCdA95e6eF64151687A447` was committed in a unit
-> test (May 2026) in this public repository.** Treat it as public. It must be replaced
-> and its roles revoked; removing it from the source does not remove it from history.
-> The test now uses the well-known Hardhat/Anvil account #0 key.
+> test (May 2026) in this public repository.** It stays in git history, so treat it as
+> public forever. Per `RELAY_ORACLE_KEY_ROTATION.md` it was rotated on 2026-12-13 to
+> `0x01DDa2030eb2FD5864131aaf9e4e2853fc1eB6Bc`, which is again one key for both roles;
+> section 5 below is how to split it.
 
 ## What baalsd now checks
 
@@ -150,7 +151,8 @@ plus the two `limits` sections above.
 
 ## Contract changes still needed (Resurgence, not in this repo)
 
-1. Revoke both roles from `0x2016…A447` and grant them to new, separate keys.
+1. Confirm `0x2016…A447` holds no role on any hub, and give the two roles to separate
+   keys instead of the single replacement `0x01DD…B6Bc`.
 2. Revoke `DORMANCY_ORACLE_ROLE` on `RewardDistributor`; its only user always reverts.
 3. Set a non-zero `maxRewardPerEpoch` on every claim policy (0 means uncapped).
 4. Set relay allowances (per-tx and per-period) on every authorised spoke sender.
