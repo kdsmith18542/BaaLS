@@ -55,6 +55,9 @@ pub fn evaluate_policy(
     dormancy_seconds: u64,
     base_reward: u64,
 ) -> Result<PolicyEvalResult, String> {
+    // chain_id and claim_type are part of the policy ABI but not read by the
+    // built-in engine yet; keep them named for callers without tripping -D warnings.
+    let _ = (chain_id, claim_type);
     // Validate the policy hash
     if policy_hash.len() != 64 {
         return Err("Invalid policy hash length".into());
