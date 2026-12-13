@@ -101,8 +101,9 @@ state_path = "/var/lib/baals/relay_spend_state.json"
 
 The numbers above are examples (the relay ones follow Resurgence
 `docs/minting-parameters.md`). If a limits section is missing or zero, or the ledger
-cannot be read, the worker does not start. A resend of the same claim or relay nonce is
-not charged twice. Limits are per node service: if `baalsd` and `baalsd-node2` both run
+cannot be read, the worker does not start. A resend of the same proof or relay nonce is
+not charged twice. A replacement proof for the same address (for example a new claim
+type after a quarantined claim) mints again, so it is charged as a new claim. Limits are per node service: if `baalsd` and `baalsd-node2` both run
 the workers with the same key, the key can sign twice the limit. Run the workers on one
 service, or halve the limits.
 

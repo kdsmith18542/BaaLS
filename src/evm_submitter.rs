@@ -645,9 +645,11 @@ fn load_evm_key(label: &str, env_name: &str) -> Option<K256SigningKey> {
     }
 }
 
-/// Stable id for a legacy claim, used so retries are not charged twice.
+/// Stable id for one claim, used so retries of the same proof are not charged twice.
+/// It includes the proof's binding digest, so a replacement proof for the same
+/// address (a new claim type or wallet, which mints again) is charged as a new claim.
 fn claim_spend_id(proof: &DormancyProof) -> String {
-    format!("claim:{}:{}", proof.chain_id, proof.address)
+    format!("claim:{}:{}:{}", proof.chain_id, proof.address, proof.binding_digest_hex())
 }
 
 impl EVMSubmitter {
@@ -1578,6 +1580,18 @@ mod tests {
         let submitter = submitter.with_attestation_key([7u8; 32]);
         assert!(submitter.guard_claim(&att).is_err());
         assert_eq!(submitter.limiter.lock().unwrap().window_usage(unix_now()), (0, 0));
+    }
+
+    #[test]
+    fn replacement_proof_gets_its_own_spend_id() {
+        let first = reward_test_proof(0, 525_600);
+        let mut retry = first.clone();
+        retry.signature = Some("different transport signature".to_string());
+        // A resend of the same proof maps to the same id, so it is charged once.
+        assert_eq!(claim_spend_id(&first), claim_spend_id(&retry));
+        // A replacement proof for the same address mints again, so it is a new id.
+        let replacement = reward_test_proof(5, 525_600);
+        assert_ne!(claim_spend_id(&first), claim_spend_id(&replacement));
     }
 
     #[test]
