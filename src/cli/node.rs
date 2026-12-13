@@ -546,6 +546,7 @@ fn extract_bearer_token(request: &tiny_http::Request) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_health_server(
     runtime: BaaLSRuntime,
     bind_addr: String,
