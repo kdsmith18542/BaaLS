@@ -22,7 +22,11 @@ use serde::{Deserialize, Serialize};
 // When compiling to WASM: use extern "C" imports from the BaaLS runtime.
 // When compiling natively (tests): use no-op stubs so the linker is satisfied.
 
+// Newer Rust no longer lets the wasm linker leave unknown symbols undefined,
+// so name the import module explicitly. The BaaLS runtime links these host
+// functions under "env" (see src/contracts.rs).
 #[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
 extern "C" {
     fn baals_storage_write(
         key_ptr: i32,
