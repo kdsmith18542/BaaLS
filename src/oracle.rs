@@ -141,14 +141,15 @@ fn put_field(msg: &mut Vec<u8>, field: &[u8]) {
 fn normalized_hex(value: &Option<String>) -> String {
     value
         .as_deref()
-        .map(|v| v.trim().trim_start_matches("0x").to_ascii_lowercase())
+        .map(|v| v.trim().to_ascii_lowercase().trim_start_matches("0x").to_string())
         .unwrap_or_default()
 }
 
 fn optional_sha256(value: &Option<String>) -> Vec<u8> {
     match value.as_deref() {
         Some(v) => {
-            let norm = v.trim().trim_start_matches("0x").to_ascii_lowercase();
+            let norm = v.trim().to_ascii_lowercase();
+            let norm = norm.trim_start_matches("0x");
             Sha256::digest(norm.as_bytes()).to_vec()
         }
         None => Vec::new(),
