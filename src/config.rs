@@ -183,6 +183,11 @@ pub struct RelaySpoke {
     pub rpc: String,
     /// CrossChainSender contract address on this spoke chain (0x-prefixed).
     pub sender_address: String,
+    /// EVM chain ID of this spoke, passed to the hub as `sourceChainId`.
+    /// 0 (the default) reads it from the spoke RPC (`eth_chainId`); a non-zero value
+    /// must match what the RPC reports, or the spoke is skipped.
+    #[serde(default)]
+    pub chain_id: u64,
     /// Block number to begin scanning on the very first run (0 = chain genesis).
     #[serde(default)]
     pub start_block: u64,
