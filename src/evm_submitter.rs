@@ -1645,6 +1645,11 @@ mod tests {
             created_at: 0,
             submitted_at: None,
             error: None,
+            binding_digest: None,
+            baals_binding_signature: None,
+            pq_scheme: None,
+            pq_pubkey: None,
+            pq_signature: None,
         };
         assert!(state.is_replaced_by(&attestation));
         state.evm_tx_hash = None;
