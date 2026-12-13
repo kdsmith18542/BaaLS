@@ -205,6 +205,8 @@ fn storage_read(key: &[u8]) -> Option<Vec<u8>> {
 #[derive(Debug, Clone)]
 enum JsonVal {
     Null,
+    // Parsed so `true`/`false` are accepted, but no caller reads the value yet.
+    #[allow(dead_code)]
     Bool(bool),
     Int(u64),
     Str(String),
