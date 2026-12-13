@@ -557,10 +557,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
         if additional.is_empty() {
             return true;
         }
-        let expected = self
-            .consensus
-            .round_robin_signer_for_index(block_index)
-            .unwrap_or(primary);
+        let expected = self.consensus.round_robin_signer_for_index(block_index).unwrap_or(primary);
         expected == primary
     }
 

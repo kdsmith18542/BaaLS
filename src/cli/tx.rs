@@ -594,8 +594,10 @@ pub fn handle_tx(
 
             let tokio_rt = tokio::runtime::Runtime::new()?;
             let block = tokio_rt.block_on(runtime.produce_block())?;
-            let added_hex: Vec<String> = added.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
-            let removed_hex: Vec<String> = removed.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
+            let added_hex: Vec<String> =
+                added.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
+            let removed_hex: Vec<String> =
+                removed.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
             Ok(text_or_json(
                 json,
                 &format!(

@@ -54,7 +54,8 @@ fn api_base() -> String {
             return url.trim_end_matches('/').to_string();
         }
     }
-    let port = std::env::var("BAALS_PORT").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(18080);
+    let port =
+        std::env::var("BAALS_PORT").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(18080);
     format!("http://127.0.0.1:{}", port)
 }
 

@@ -315,7 +315,9 @@ pub fn handle_query(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let mut blocks = Vec::new();
@@ -343,7 +345,9 @@ pub fn handle_query(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let pk = parse_pubkey(&address)?;
@@ -368,7 +372,9 @@ pub fn handle_query(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let cid_bytes = hex::decode(&contract_id)?;
@@ -400,7 +406,9 @@ pub fn handle_query(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             let pending = storage.get_pending_transactions()?;
@@ -430,11 +438,8 @@ pub fn handle_query(
             };
             let (runtime, _, _) = build_runtime(&data_dir, &cfg, &[], "0.0.0.0:9070", false)?;
             let signers = runtime.list_authorized_signers();
-            let lines: Vec<String> = signers
-                .iter()
-                .enumerate()
-                .map(|(i, pk)| format!("  [{}] {}", i, pk))
-                .collect();
+            let lines: Vec<String> =
+                signers.iter().enumerate().map(|(i, pk)| format!("  [{}] {}", i, pk)).collect();
             Ok(text_or_json(
                 json,
                 &format!("Authorized validators ({}):\n{}", signers.len(), lines.join("\n")),

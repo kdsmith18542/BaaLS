@@ -12,14 +12,14 @@ use crate::config::{OracleConfig, RelayConfig};
 use crate::oracle::OracleAttestation;
 use crate::storage::Storage;
 use crate::ContractId;
-use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
 use k256::ecdsa::signature::hazmat::PrehashSigner;
+use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use sha2::Digest;
 use tiny_keccak::{Hasher, Keccak};
 
 // ── ABI / selector ────────────────────────────────────────────────────────────
@@ -106,7 +106,9 @@ fn encode_submit_legacy_claim(
 
     // 9. dormancySeconds: uint256
     let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
-    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin") || proof.chain_id.to_lowercase().contains("btc") {
+    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin")
+        || proof.chain_id.to_lowercase().contains("btc")
+    {
         600
     } else if proof.chain_id.to_lowercase().contains("doge") {
         60
@@ -247,7 +249,9 @@ fn encode_submit_zk_dormancy(
 
     // 9. dormancySeconds: uint256
     let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
-    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin") || proof.chain_id.to_lowercase().contains("btc") {
+    let block_time = if proof.chain_id.to_lowercase().contains("bitcoin")
+        || proof.chain_id.to_lowercase().contains("btc")
+    {
         600
     } else if proof.chain_id.to_lowercase().contains("doge") {
         60
@@ -303,7 +307,8 @@ fn encode_submit_zk_dormancy(
     let groth16_offset = static_head_len;
     let public_inputs_offset = groth16_offset + 32 + ((groth16_proof.len() as u64 + 31) / 32 * 32);
     let wallet_address_bytes = wallet_address.as_bytes();
-    let wallet_address_offset = public_inputs_offset + 32 + ((public_inputs.len() as u64 + 31) / 32 * 32);
+    let wallet_address_offset =
+        public_inputs_offset + 32 + ((public_inputs.len() as u64 + 31) / 32 * 32);
 
     let mut groth16_offset_slot = [0u8; 32];
     groth16_offset_slot[24..].copy_from_slice(&groth16_offset.to_be_bytes());
@@ -333,14 +338,14 @@ fn encode_submit_zk_dormancy(
 
     let mut calldata = Vec::new();
     calldata.extend_from_slice(&submit_zk_dormancy_selector());
-    
+
     calldata.extend_from_slice(&groth16_offset_slot);
     calldata.extend_from_slice(&public_inputs_offset_slot);
     calldata.extend_from_slice(&wallet_address_offset_slot);
     calldata.extend_from_slice(&dormant_since_slot);
     calldata.extend_from_slice(&current_block_slot);
     calldata.extend_from_slice(&threshold_blocks_slot);
-    
+
     calldata.extend_from_slice(&chain_id_slot);
     calldata.extend_from_slice(&address_hash_slot);
     calldata.extend_from_slice(&wallet_slot);
@@ -432,7 +437,7 @@ fn sign_legacy_tx(
     nonce: u64,
     gas_price_wei: u64,
     gas_limit: u64,
-    to: &str,            // 20-byte hex address, 0x-prefixed
+    to: &str, // 20-byte hex address, 0x-prefixed
     calldata: &[u8],
     chain_id: u64,
 ) -> Result<String, Box<dyn std::error::Error>> {
@@ -448,7 +453,7 @@ fn sign_legacy_tx(
         rlp_encode_uint(gas_price_wei),
         rlp_encode_uint(gas_limit),
         rlp_encode_bytes(&to_bytes),
-        rlp_encode_uint(0),   // value = 0
+        rlp_encode_uint(0), // value = 0
         rlp_encode_bytes(calldata),
         rlp_encode_uint(chain_id),
         rlp_encode_uint(0),
@@ -457,9 +462,8 @@ fn sign_legacy_tx(
 
     // Hash the RLP pre-image with keccak256, then sign the 32-byte hash
     let tx_hash = keccak256(&pre_image);
-    let (sig, recid): (K256Signature, RecoveryId) = sk
-        .sign_prehash(&tx_hash)
-        .map_err(|e| format!("signing failed: {}", e))?;
+    let (sig, recid): (K256Signature, RecoveryId) =
+        sk.sign_prehash(&tx_hash).map_err(|e| format!("signing failed: {}", e))?;
 
     let r_bytes: [u8; 32] = sig.r().to_bytes().into();
     let s_bytes: [u8; 32] = sig.s().to_bytes().into();
@@ -507,11 +511,8 @@ fn rpc_call(
 }
 
 fn get_nonce(rpc_url: &str, address: &str) -> Result<u64, Box<dyn std::error::Error>> {
-    let result = rpc_call(
-        rpc_url,
-        "eth_getTransactionCount",
-        serde_json::json!([address, "pending"]),
-    )?;
+    let result =
+        rpc_call(rpc_url, "eth_getTransactionCount", serde_json::json!([address, "pending"]))?;
     let hex_str = result.as_str().ok_or("nonce not a string")?;
     let n = u64::from_str_radix(hex_str.trim_start_matches("0x"), 16)?;
     Ok(n)
@@ -526,22 +527,15 @@ fn get_gas_price(rpc_url: &str) -> Result<u64, Box<dyn std::error::Error>> {
 }
 
 fn send_raw_tx(rpc_url: &str, raw_tx_hex: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let result = rpc_call(
-        rpc_url,
-        "eth_sendRawTransaction",
-        serde_json::json!([raw_tx_hex]),
-    )?;
+    let result = rpc_call(rpc_url, "eth_sendRawTransaction", serde_json::json!([raw_tx_hex]))?;
     let tx_hash = result.as_str().ok_or("tx hash not a string")?.to_string();
     Ok(tx_hash)
 }
 
 /// Poll for tx receipt and return true if status=1 (success), false if reverted, None if not yet mined.
 fn check_tx_success(rpc_url: &str, tx_hash: &str) -> Option<bool> {
-    let result = rpc_call(
-        rpc_url,
-        "eth_getTransactionReceipt",
-        serde_json::json!([tx_hash]),
-    ).ok()?;
+    let result =
+        rpc_call(rpc_url, "eth_getTransactionReceipt", serde_json::json!([tx_hash])).ok()?;
     if result.is_null() {
         return None; // not yet mined
     }
@@ -657,19 +651,14 @@ impl EVMSubmitter {
             attestation: &OracleAttestation,
         ) -> Result<(), Box<dyn std::error::Error>> {
             let key = crate::oracle::attestation_storage_key(chain_id, address);
-            storage.contract_storage_write(
-                oracle_ns,
-                &key,
-                &serde_json::to_vec(attestation)?,
-            )?;
+            storage.contract_storage_write(oracle_ns, &key, &serde_json::to_vec(attestation)?)?;
             Ok(())
         }
 
         let chains_raw =
             storage.contract_storage_read(&oracle_ns, &crate::oracle::chains_storage_key())?;
-        let chain_ids: Vec<String> = chains_raw
-            .map(|r| serde_json::from_slice(&r).unwrap_or_default())
-            .unwrap_or_default();
+        let chain_ids: Vec<String> =
+            chains_raw.map(|r| serde_json::from_slice(&r).unwrap_or_default()).unwrap_or_default();
 
         let mut states = self.submission_states.lock().await;
 
@@ -693,8 +682,7 @@ impl EVMSubmitter {
                     last_attempt_time: 0,
                 });
 
-                let attest_key =
-                    crate::oracle::attestation_storage_key(&chain_id, &address);
+                let attest_key = crate::oracle::attestation_storage_key(&chain_id, &address);
                 let attest_raw = storage.contract_storage_read(&oracle_ns, &attest_key)?;
                 let attestation: OracleAttestation = match attest_raw {
                     Some(raw) => serde_json::from_slice(&raw)?,
@@ -729,13 +717,7 @@ impl EVMSubmitter {
                         let status = if success { "confirmed" } else { "failed" };
                         let mut updated = attestation.clone();
                         updated.status = status.to_string();
-                        persist_attestation(
-                            storage,
-                            &oracle_ns,
-                            &chain_id,
-                            &address,
-                            &updated,
-                        )?;
+                        persist_attestation(storage, &oracle_ns, &chain_id, &address, &updated)?;
                         let confirmed_state = SubmissionState {
                             evm_tx_hash: Some(existing_tx.clone()),
                             status: status.to_string(),
@@ -788,11 +770,7 @@ impl EVMSubmitter {
                             updated.status = "submitted".to_string();
                             updated.submitted_at = Some(unix_now());
                             persist_attestation(
-                                storage,
-                                &oracle_ns,
-                                &chain_id,
-                                &address,
-                                &updated,
+                                storage, &oracle_ns, &chain_id, &address, &updated,
                             )?;
                             SubmissionState {
                                 evm_tx_hash: Some(tx_hash),
@@ -805,10 +783,17 @@ impl EVMSubmitter {
                         Err(e) => {
                             warn!(
                                 "[EVM] SP1 submit failed (attempt {}): chain={} addr={} err={}",
-                                state.attempts + 1, chain_id, address, e
+                                state.attempts + 1,
+                                chain_id,
+                                address,
+                                e
                             );
                             SubmissionState {
-                                status: if state.attempts >= 4 { "failed".to_string() } else { "pending".to_string() },
+                                status: if state.attempts >= 4 {
+                                    "failed".to_string()
+                                } else {
+                                    "pending".to_string()
+                                },
                                 attempts: state.attempts + 1,
                                 last_attempt_time: unix_now(),
                                 ..state
@@ -827,11 +812,7 @@ impl EVMSubmitter {
                             updated.status = "submitted".to_string();
                             updated.submitted_at = Some(unix_now());
                             persist_attestation(
-                                storage,
-                                &oracle_ns,
-                                &chain_id,
-                                &address,
-                                &updated,
+                                storage, &oracle_ns, &chain_id, &address, &updated,
                             )?;
                             SubmissionState {
                                 evm_tx_hash: Some(tx_hash),
@@ -859,7 +840,10 @@ impl EVMSubmitter {
                             } else {
                                 warn!(
                                     "[EVM] Submit failed (attempt {}): chain={} addr={} err={}",
-                                    state.attempts + 1, chain_id, address, e
+                                    state.attempts + 1,
+                                    chain_id,
+                                    address,
+                                    e
                                 );
                                 SubmissionState {
                                     status: if state.attempts >= 4 {
@@ -960,10 +944,7 @@ impl EVMSubmitter {
 }
 
 fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 // ── Phase L: BaaLS Relay Bridge Watcher ──────────────────────────────────────
@@ -1092,7 +1073,10 @@ impl RelayWatcher {
         let key_hex = match std::env::var(&oracle_cfg.evm_private_key_env) {
             Ok(k) => k,
             Err(_) => {
-                warn!("[Relay] Env var '{}' not set — watcher disabled", oracle_cfg.evm_private_key_env);
+                warn!(
+                    "[Relay] Env var '{}' not set — watcher disabled",
+                    oracle_cfg.evm_private_key_env
+                );
                 return None;
             }
         };
@@ -1154,11 +1138,8 @@ impl RelayWatcher {
         topic0_hex: &str,
         state: &mut RelayPersist,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let from_block = state
-            .last_scanned_block
-            .get(&spoke.label)
-            .copied()
-            .unwrap_or(spoke.start_block);
+        let from_block =
+            state.last_scanned_block.get(&spoke.label).copied().unwrap_or(spoke.start_block);
 
         let reported_hex = rpc_call(&spoke.rpc, "eth_chainId", serde_json::json!([]))?;
         let reported_str = reported_hex.as_str().ok_or("chainId not a string")?;
@@ -1294,9 +1275,15 @@ impl RelayWatcher {
         for _ in 0..5 {
             std::thread::sleep(std::time::Duration::from_secs(3));
             match check_tx_success(&self.oracle_cfg.evm_rpc, &tx_hash) {
-                Some(true) => { confirmed = true; break; }
+                Some(true) => {
+                    confirmed = true;
+                    break;
+                }
                 Some(false) => {
-                    warn!("[Relay] mintForRelay tx reverted: {} — will retry on next poll", tx_hash);
+                    warn!(
+                        "[Relay] mintForRelay tx reverted: {} — will retry on next poll",
+                        tx_hash
+                    );
                     return Err(format!("mintForRelay reverted: {}", tx_hash).into());
                 }
                 None => continue, // not yet mined
@@ -1360,11 +1347,9 @@ mod tests {
             submitted_at: None,
             error: None,
         };
-        let calldata = encode_submit_legacy_claim(
-            &attestation,
-            "0x201624cBa366250D08bCdA95e6eF64151687A447",
-        )
-        .unwrap();
+        let calldata =
+            encode_submit_legacy_claim(&attestation, "0x201624cBa366250D08bCdA95e6eF64151687A447")
+                .unwrap();
         // 4 (selector) + 11*32 (struct) + 32 (offset) + 32 (length) + 64 (sig) = 484
         assert_eq!(calldata.len(), 484, "unexpected calldata length: {}", calldata.len());
     }
@@ -1450,17 +1435,13 @@ mod tests {
     #[test]
     fn test_evm_address_derivation() {
         // Dummy test key (never funded, never granted a role) → known address
-        let key_bytes = hex::decode(
-            "0000000000000000000000000000000000000000000000000000000000000001",
-        )
-        .unwrap();
+        let key_bytes =
+            hex::decode("0000000000000000000000000000000000000000000000000000000000000001")
+                .unwrap();
         let sk = K256SigningKey::from_slice(&key_bytes).unwrap();
         let addr = evm_address(&sk);
         // Expected: 0x201624cBa366250D08bCdA95e6eF64151687A447 (lowercase comparison)
-        assert_eq!(
-            addr.to_lowercase(),
-            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
-        );
+        assert_eq!(addr.to_lowercase(), "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
     }
 
     // ── Phase L relay tests ───────────────────────────────────────────────────
@@ -1578,12 +1559,14 @@ mod tests {
     #[test]
     fn test_relay_persist_dedup() {
         let mut state = RelayPersist::default();
-        let key = "0xsender:0000000000000000000000000000000000000000000000000000000000000000".to_string();
+        let key =
+            "0xsender:0000000000000000000000000000000000000000000000000000000000000000".to_string();
         assert!(!state.processed.contains(&key));
         state.processed.insert(key.clone());
         assert!(state.processed.contains(&key));
         // Different nonce — not present
-        let key2 = "0xsender:0000000000000000000000000000000000000000000000000000000000000001".to_string();
+        let key2 =
+            "0xsender:0000000000000000000000000000000000000000000000000000000000000001".to_string();
         assert!(!state.processed.contains(&key2));
     }
 }

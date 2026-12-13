@@ -20,7 +20,10 @@ static POLICY_CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<u8
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Load a policy WASM from contract storage or cache.
-pub fn load_policy(policy_hash: &str, storage: &dyn crate::storage::Storage) -> Result<Vec<u8>, String> {
+pub fn load_policy(
+    policy_hash: &str,
+    storage: &dyn crate::storage::Storage,
+) -> Result<Vec<u8>, String> {
     if let Some(cached) = POLICY_CACHE.lock().map_err(|e| e.to_string())?.get(policy_hash) {
         return Ok(cached.clone());
     }
@@ -49,8 +52,8 @@ pub fn load_policy(policy_hash: &str, storage: &dyn crate::storage::Storage) -> 
 /// to when wasmtime/wasmi is added as a dependency).
 pub fn evaluate_policy(
     policy_hash: &str,
-    chain_id: &str,
-    claim_type: u8,
+    _chain_id: &str,
+    _claim_type: u8,
     confidence_tier: u8,
     dormancy_seconds: u64,
     base_reward: u64,
@@ -192,9 +195,9 @@ mod tests {
         let result = evaluate_policy(
             "a".repeat(64).as_str(),
             "bitcoin",
-            2,   // BurnProof
-            1,   // Tier 1 (highest)
-            0,   // no dormancy (new)
+            2, // BurnProof
+            1, // Tier 1 (highest)
+            0, // no dormancy (new)
             1000,
         )
         .unwrap();
@@ -206,8 +209,8 @@ mod tests {
         let result = evaluate_policy(
             "a".repeat(64).as_str(),
             "bitcoin",
-            4,   // SignatureDormancyProof
-            3,   // Tier 3
+            4,           // SignatureDormancyProof
+            3,           // Tier 3
             157_680_000, // 5 years
             1000,
         )
@@ -235,7 +238,7 @@ mod tests {
             "a".repeat(64).as_str(),
             "bitcoin",
             6,
-            5, // Tier 5 (explorer)
+            5,          // Tier 5 (explorer)
             31_536_000, // 1 year
             1000,
         )

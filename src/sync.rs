@@ -2406,10 +2406,7 @@ impl SyncLayer for CustomSync {
         let mut recv = self.received_blocks.lock().expect("received_blocks mutex poisoned");
         let available = MAX_RECEIVED_BLOCKS_QUEUE.saturating_sub(recv.len());
         if available == 0 {
-            log::warn!(
-                "Cannot requeue {} blocks: received_blocks queue full",
-                blocks.len()
-            );
+            log::warn!("Cannot requeue {} blocks: received_blocks queue full", blocks.len());
             return;
         }
         let keep = blocks.len().min(available);
