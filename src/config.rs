@@ -183,6 +183,14 @@ pub struct RelaySpoke {
     pub rpc: String,
     /// CrossChainSender contract address on this spoke chain (0x-prefixed).
     pub sender_address: String,
+    /// EVM chain id of this spoke chain (e.g. 80002 for Polygon Amoy, 84532 for Base Sepolia).
+    ///
+    /// Required: the hub's `RewardDistributor.mintForRelay` takes the source chain id as its
+    /// third argument and binds the replay key to it, so a relay submission without it reverts.
+    /// Left at the serde default of 0 the watcher refuses to submit rather than sending a
+    /// transaction the hub will reject.
+    #[serde(default)]
+    pub chain_id: u64,
     /// Block number to begin scanning on the very first run (0 = chain genesis).
     #[serde(default)]
     pub start_block: u64,

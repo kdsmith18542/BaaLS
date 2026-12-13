@@ -947,7 +947,7 @@ fn unix_now() -> u64 {
 //
 // Watches spoke chains for BridgeClaimRequested(address,uint256,uint256) events
 // emitted by CrossChainSender.bridgeClaimRelay(). For each new event, calls
-// RewardDistributor.mintForRelay(user, amount, crossChainSender, nonce) on the hub.
+// RewardDistributor.mintForRelay(user, amount, sourceChainId, crossChainSender, nonce) on the hub.
 //
 // Deduplication: (crossChainSender_lower, nonce_hex) pairs are stored in a JSON
 // state file that also tracks the last-scanned block per spoke so restarts resume
@@ -958,18 +958,27 @@ fn bridge_claim_requested_topic() -> [u8; 32] {
 }
 
 fn mint_for_relay_selector() -> [u8; 4] {
-    let h = keccak256(b"mintForRelay(address,uint256,address,uint256)");
+    let h = keccak256(b"mintForRelay(address,uint256,uint256,address,uint256)");
     [h[0], h[1], h[2], h[3]]
 }
 
-/// ABI-encode mintForRelay(address user, uint256 amount, address crossChainSender, uint256 nonce).
-/// All args are fixed-size, so calldata = 4 (selector) + 4×32 = 132 bytes.
+/// ABI-encode mintForRelay(address user, uint256 amount, uint256 sourceChainId,
+/// address crossChainSender, uint256 nonce).
+/// All args are fixed-size, so calldata = 4 (selector) + 5×32 = 164 bytes.
+///
+/// sourceChainId is not optional: the hub keys replay protection on
+/// (sourceChainId, crossChainSender, nonce) and reverts on a zero chain id, so a spoke without a
+/// configured chain_id must not be relayed at all.
 fn encode_mint_for_relay(
     user: &str,
     amount_slot: &[u8; 32],
+    source_chain_id: u64,
     cross_chain_sender: &str,
     nonce_slot: &[u8; 32],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if source_chain_id == 0 {
+        return Err("sourceChainId must not be zero — set relay.spokes[].chain_id".into());
+    }
     let user_raw = hex::decode(user.trim_start_matches("0x"))?;
     if user_raw.len() != 20 {
         return Err(format!("user must be 20 bytes, got {}", user_raw.len()).into());
@@ -984,10 +993,14 @@ fn encode_mint_for_relay(
     let mut sender_slot = [0u8; 32];
     sender_slot[12..].copy_from_slice(&sender_raw);
 
-    let mut calldata = Vec::with_capacity(132);
+    let mut chain_slot = [0u8; 32];
+    chain_slot[24..].copy_from_slice(&source_chain_id.to_be_bytes());
+
+    let mut calldata = Vec::with_capacity(164);
     calldata.extend_from_slice(&mint_for_relay_selector());
     calldata.extend_from_slice(&user_slot);
     calldata.extend_from_slice(amount_slot);
+    calldata.extend_from_slice(&chain_slot);
     calldata.extend_from_slice(&sender_slot);
     calldata.extend_from_slice(nonce_slot);
     Ok(calldata)
@@ -1125,7 +1138,7 @@ impl RelayWatcher {
 
         let mut any_failed = false;
         for log in &log_arr {
-            if let Err(e) = self.process_log(log, &spoke.sender_address, state) {
+            if let Err(e) = self.process_log(log, &spoke.sender_address, spoke.chain_id, state) {
                 warn!("[Relay] {} log processing error: {}", spoke.label, e);
                 any_failed = true;
             }
@@ -1158,6 +1171,7 @@ impl RelayWatcher {
         &self,
         log: &serde_json::Value,
         sender_address: &str,
+        source_chain_id: u64,
         state: &mut RelayPersist,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // topics[1]: indexed staker address — bytes32, last 20 bytes are the address
@@ -1193,7 +1207,8 @@ impl RelayWatcher {
             staker, nonce_hex, sender_address
         );
 
-        let calldata = encode_mint_for_relay(&staker, &amount_slot, sender_address, &nonce_slot)?;
+        let calldata =
+            encode_mint_for_relay(&staker, &amount_slot, source_chain_id, sender_address, &nonce_slot)?;
         let evm_nonce = get_nonce(&self.oracle_cfg.evm_rpc, &self.evm_address)?;
         let gas_price = get_gas_price(&self.oracle_cfg.evm_rpc)?;
         let raw_tx = sign_legacy_tx(
@@ -1367,12 +1382,13 @@ mod tests {
         let calldata = encode_mint_for_relay(
             "0x201624cBa366250D08bCdA95e6eF64151687A447",
             &amount,
+            80002,
             "0x3F1E0400fb8f19FeFA8aA6B8d23468949E73a7B5",
             &nonce,
         )
         .unwrap();
-        // 4 (selector) + 4 × 32 (fixed args) = 132 bytes
-        assert_eq!(calldata.len(), 132, "unexpected calldata length: {}", calldata.len());
+        // 4 (selector) + 5 × 32 (fixed args) = 164 bytes
+        assert_eq!(calldata.len(), 164, "unexpected calldata length: {}", calldata.len());
         // First 4 bytes are selector
         assert_eq!(&calldata[..4], &mint_for_relay_selector());
     }
@@ -1384,11 +1400,54 @@ mod tests {
         let nonce = [0u8; 32];
         let user = "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF";
 
-        let calldata = encode_mint_for_relay(user, &amount, "0x1234567890123456789012345678901234567890", &nonce).unwrap();
+        let calldata =
+            encode_mint_for_relay(user, &amount, 84532, "0x1234567890123456789012345678901234567890", &nonce)
+                .unwrap();
         // user slot is at bytes 4..36 (after selector); last 20 bytes are address
         let user_bytes = hex::decode("DeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF").unwrap();
         assert_eq!(&calldata[4..16], &[0u8; 12]); // 12-byte left-pad
         assert_eq!(&calldata[16..36], user_bytes.as_slice());
+    }
+
+    #[test]
+    fn test_encode_mint_for_relay_chain_id_slot() {
+        let amount = [0u8; 32];
+        let nonce = [0u8; 32];
+        let calldata = encode_mint_for_relay(
+            "0x201624cBa366250D08bCdA95e6eF64151687A447",
+            &amount,
+            80002,
+            "0x3F1E0400fb8f19FeFA8aA6B8d23468949E73a7B5",
+            &nonce,
+        )
+        .unwrap();
+
+        // Layout: selector(4) | user(32) | amount(32) | sourceChainId(32) | sender(32) | nonce(32)
+        assert_eq!(calldata.len(), 164);
+        let chain_slot = &calldata[68..100];
+        assert_eq!(&chain_slot[24..32], &80002u64.to_be_bytes());
+        assert_eq!(&chain_slot[..24], &[0u8; 24]);
+
+        // sender and nonce follow the chain id, so an off-by-one slot would be caught here.
+        let sender = hex::decode("3F1E0400fb8f19FeFA8aA6B8d23468949E73a7B5").unwrap();
+        assert_eq!(&calldata[100..112], &[0u8; 12]);
+        assert_eq!(&calldata[112..132], sender.as_slice());
+        assert_eq!(&calldata[132..164], &nonce[..]);
+    }
+
+    #[test]
+    fn test_encode_mint_for_relay_rejects_zero_chain_id() {
+        let amount = [0u8; 32];
+        let nonce = [0u8; 32];
+        let err = encode_mint_for_relay(
+            "0x201624cBa366250D08bCdA95e6eF64151687A447",
+            &amount,
+            0,
+            "0x3F1E0400fb8f19FeFA8aA6B8d23468949E73a7B5",
+            &nonce,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("sourceChainId"), "unexpected error: {err}");
     }
 
     #[test]
