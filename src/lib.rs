@@ -32,6 +32,8 @@ pub mod ledger;
 pub mod metrics;
 /// Phase K — Resurgence Protocol oracle integration (dormancy attestation signing)
 pub mod oracle;
+/// CanvasContracts policy evaluation runtime (Phase 5)
+pub mod policy_runtime;
 pub mod redb_storage;
 #[cfg(feature = "rocks")]
 pub mod rocksdb_storage;
@@ -50,8 +52,6 @@ pub mod sync;
 /// Core types and data structures (accounts, blocks, transactions, etc.)
 pub mod types;
 pub mod ws_server;
-/// CanvasContracts policy evaluation runtime (Phase 5)
-pub mod policy_runtime;
 
 pub use any_storage::*;
 pub use config::*;

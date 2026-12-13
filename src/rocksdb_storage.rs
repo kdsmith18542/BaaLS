@@ -145,7 +145,10 @@ impl RocksDbStorage {
         Ok(Self { db: Arc::new(db), db_path })
     }
 
-    fn cf<'a>(&'a self, name: &str) -> Result<std::sync::Arc<rocksdb::BoundColumnFamily<'a>>, StorageError> {
+    fn cf<'a>(
+        &'a self,
+        name: &str,
+    ) -> Result<std::sync::Arc<rocksdb::BoundColumnFamily<'a>>, StorageError> {
         self.db
             .cf_handle(name)
             .ok_or_else(|| StorageError::IndexError(format!("column family '{}' not found", name)))
@@ -239,9 +242,9 @@ impl Storage for RocksDbStorage {
         let mut iter = self.db.full_iterator_cf(&cf, rocksdb::IteratorMode::End);
         match iter.next() {
             Some(Ok((k, _))) => {
-                let arr: [u8; 8] = k[..].try_into().map_err(|_| {
-                    StorageError::IndexError("invalid height key".to_string())
-                })?;
+                let arr: [u8; 8] = k[..]
+                    .try_into()
+                    .map_err(|_| StorageError::IndexError("invalid height key".to_string()))?;
                 Ok(u64::from_be_bytes(arr))
             }
             _ => Ok(0),
@@ -350,10 +353,7 @@ impl Storage for RocksDbStorage {
         self.put_raw(CF_RECEIPTS, &receipt.tx_hash, &ser(receipt)?)
     }
 
-    fn get_receipt(
-        &self,
-        tx_hash: &[u8; 32],
-    ) -> Result<Option<TransactionReceipt>, StorageError> {
+    fn get_receipt(&self, tx_hash: &[u8; 32]) -> Result<Option<TransactionReceipt>, StorageError> {
         match self.get_raw(CF_RECEIPTS, tx_hash)? {
             Some(b) => Ok(Some(de(&b)?)),
             None => Ok(None),
@@ -389,9 +389,9 @@ impl Storage for RocksDbStorage {
             if k.len() < 32 + 32 {
                 continue;
             }
-            let tx_hash: [u8; 32] = k[32..64].try_into().map_err(|_| {
-                StorageError::IndexError("bad tx hash in addr index".to_string())
-            })?;
+            let tx_hash: [u8; 32] = k[32..64]
+                .try_into()
+                .map_err(|_| StorageError::IndexError("bad tx hash in addr index".to_string()))?;
             if let Some(tx) = self.get_transaction(&tx_hash)? {
                 result.push(tx);
             }
@@ -420,9 +420,7 @@ impl Storage for RocksDbStorage {
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         let mut result = Vec::new();
         for h in from_height..=to_height {
-            if let Some(hash_bytes) =
-                self.get_raw(CF_HEIGHT_TO_BLOCK, &height_key(h))?
-            {
+            if let Some(hash_bytes) = self.get_raw(CF_HEIGHT_TO_BLOCK, &height_key(h))? {
                 let hash: [u8; 32] = hash_bytes[..].try_into().map_err(|_| {
                     StorageError::IndexError("bad hash length in height index".to_string())
                 })?;
@@ -493,9 +491,9 @@ impl Storage for RocksDbStorage {
             let (k, v) = item.map_err(map_err)?;
             if k.len() == 32 {
                 let pk = PublicKey::from_bytes(
-                    k[..].try_into().map_err(|_| {
-                        StorageError::IndexError("bad pubkey".to_string())
-                    })?,
+                    k[..]
+                        .try_into()
+                        .map_err(|_| StorageError::IndexError("bad pubkey".to_string()))?,
                 )
                 .map_err(|e| StorageError::IndexError(e.to_string()))?;
                 let account: Account = de(&v)?;
@@ -555,25 +553,15 @@ impl Storage for RocksDbStorage {
         self.put_raw(CF_CONTRACTS, &contract_id.to_bytes(), wasm_bytes)
     }
 
-    fn get_contract_code(
-        &self,
-        contract_id: &ContractId,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
+    fn get_contract_code(&self, contract_id: &ContractId) -> Result<Option<Vec<u8>>, StorageError> {
         self.get_raw(CF_CONTRACTS, &contract_id.to_bytes())
     }
 
-    fn put_contract_abi(
-        &self,
-        contract_id: &ContractId,
-        abi: &[u8],
-    ) -> Result<(), StorageError> {
+    fn put_contract_abi(&self, contract_id: &ContractId, abi: &[u8]) -> Result<(), StorageError> {
         self.put_raw(CF_CONTRACT_ABI, &contract_id.to_bytes(), abi)
     }
 
-    fn get_contract_abi(
-        &self,
-        contract_id: &ContractId,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
+    fn get_contract_abi(&self, contract_id: &ContractId) -> Result<Option<Vec<u8>>, StorageError> {
         self.get_raw(CF_CONTRACT_ABI, &contract_id.to_bytes())
     }
 
@@ -589,10 +577,7 @@ impl Storage for RocksDbStorage {
         self.get_raw(CF_CONTRACT_STORAGE, &k)
     }
 
-    fn contract_storage_read_all(
-        &self,
-        contract_id: &ContractId,
-    ) -> Result<KVList, StorageError> {
+    fn contract_storage_read_all(&self, contract_id: &ContractId) -> Result<KVList, StorageError> {
         let prefix = contract_id.to_bytes();
         let cf = self.cf(CF_CONTRACT_STORAGE)?;
         let mut result = Vec::new();
@@ -659,9 +644,9 @@ impl Storage for RocksDbStorage {
     ) -> Result<Option<PublicKey>, StorageError> {
         match self.get_raw(CF_DEPLOYER, &contract_id.to_bytes())? {
             Some(b) => {
-                let arr: [u8; 32] = b[..].try_into().map_err(|_| {
-                    StorageError::IndexError("bad deployer key length".to_string())
-                })?;
+                let arr: [u8; 32] = b[..]
+                    .try_into()
+                    .map_err(|_| StorageError::IndexError("bad deployer key length".to_string()))?;
                 Ok(Some(
                     PublicKey::from_bytes(&arr)
                         .map_err(|e| StorageError::IndexError(e.to_string()))?,
@@ -721,9 +706,9 @@ impl Storage for RocksDbStorage {
         // Resolve all CF handles before building the batch (handles are Arc-wrapped)
         macro_rules! cf {
             ($name:expr) => {
-                self.db.cf_handle($name).ok_or_else(|| {
-                    StorageError::IndexError(format!("CF '{}' missing", $name))
-                })?
+                self.db
+                    .cf_handle($name)
+                    .ok_or_else(|| StorageError::IndexError(format!("CF '{}' missing", $name)))?
             };
         }
 
@@ -731,7 +716,9 @@ impl Storage for RocksDbStorage {
             match op {
                 StorageOperation::PutBlock(k, v) => wb.put_cf(&cf!(CF_BLOCKS), &k, &v),
                 StorageOperation::PutAccount(k, v) => wb.put_cf(&cf!(CF_ACCOUNTS), &k, &v),
-                StorageOperation::PutChainState(_, v) => wb.put_cf(&cf!(CF_META), b"chain_state", &v),
+                StorageOperation::PutChainState(_, v) => {
+                    wb.put_cf(&cf!(CF_META), b"chain_state", &v)
+                }
                 StorageOperation::PutTransaction(k, v) => wb.put_cf(&cf!(CF_TXS), &k, &v),
                 StorageOperation::PutTxIndex(_, _) => {}
                 StorageOperation::PutTxStatus(k, v) => wb.put_cf(&cf!(CF_TX_STATUS), &k, &v),
@@ -739,13 +726,17 @@ impl Storage for RocksDbStorage {
                 StorageOperation::PutContractCode(k, v) => wb.put_cf(&cf!(CF_CONTRACTS), &k, &v),
                 StorageOperation::PutContractAbi(k, v) => wb.put_cf(&cf!(CF_CONTRACT_ABI), &k, &v),
                 StorageOperation::PutContractDeployer(k, v) => wb.put_cf(&cf!(CF_DEPLOYER), &k, &v),
-                StorageOperation::PutContractStorage(k, v) => wb.put_cf(&cf!(CF_CONTRACT_STORAGE), &k, &v),
+                StorageOperation::PutContractStorage(k, v) => {
+                    wb.put_cf(&cf!(CF_CONTRACT_STORAGE), &k, &v)
+                }
                 StorageOperation::PutMempool(k, v) => wb.put_cf(&cf!(CF_PENDING), &k, &v),
                 StorageOperation::DeleteMempool(k) => wb.delete_cf(&cf!(CF_PENDING), &k),
                 StorageOperation::DeleteTransaction(k) => wb.delete_cf(&cf!(CF_TXS), &k),
                 StorageOperation::PutStateNode(k, v) => wb.put_cf(&cf!(CF_STATE_NODES), &k, &v),
                 StorageOperation::DeleteAccount(k) => wb.delete_cf(&cf!(CF_ACCOUNTS), &k),
-                StorageOperation::DeleteContractStorage(k) => wb.delete_cf(&cf!(CF_CONTRACT_STORAGE), &k),
+                StorageOperation::DeleteContractStorage(k) => {
+                    wb.delete_cf(&cf!(CF_CONTRACT_STORAGE), &k)
+                }
                 StorageOperation::PutContractEvent(k, v) => wb.put_cf(&cf!(CF_EVENTS), &k, &v),
             }
         }
@@ -753,10 +744,7 @@ impl Storage for RocksDbStorage {
         self.db.write(wb).map_err(map_err)
     }
 
-    fn apply_rollback_log(
-        &self,
-        log: &crate::rollback::RollbackLog,
-    ) -> Result<(), StorageError> {
+    fn apply_rollback_log(&self, log: &crate::rollback::RollbackLog) -> Result<(), StorageError> {
         // Use the metadata-based default: re-apply the before-images as a batch
         let _ = log;
         Err(StorageError::IndexError(
@@ -768,9 +756,9 @@ impl Storage for RocksDbStorage {
 
     fn get_storage_metadata(&self, key: &str) -> Result<Option<String>, StorageError> {
         match self.get_raw(CF_META, key.as_bytes())? {
-            Some(b) => Ok(Some(String::from_utf8(b).map_err(|e| {
-                StorageError::IndexError(e.to_string())
-            })?)),
+            Some(b) => {
+                Ok(Some(String::from_utf8(b).map_err(|e| StorageError::IndexError(e.to_string()))?))
+            }
             None => Ok(None),
         }
     }
@@ -794,10 +782,7 @@ impl Storage for RocksDbStorage {
 
     fn get_storage_stats(&self) -> Result<StorageStats, StorageError> {
         let total_blocks = self.get_chain_height()?;
-        let mempool_size = self
-            .get_pending_transactions()
-            .map(|v| v.len() as u64)
-            .unwrap_or(0);
+        let mempool_size = self.get_pending_transactions().map(|v| v.len() as u64).unwrap_or(0);
         let dir_size = dir_size(&self.db_path);
         Ok(StorageStats {
             total_blocks,
@@ -833,11 +818,8 @@ impl Storage for RocksDbStorage {
             previous_manifest: None,
         };
         let manifest_path = path.join(BACKUP_MANIFEST_FILENAME);
-        std::fs::write(
-            manifest_path,
-            serde_json::to_string_pretty(&manifest).map_err(map_err)?,
-        )
-        .map_err(map_err)?;
+        std::fs::write(manifest_path, serde_json::to_string_pretty(&manifest).map_err(map_err)?)
+            .map_err(map_err)?;
         Ok(())
     }
 
@@ -845,7 +827,8 @@ impl Storage for RocksDbStorage {
         // Restoration requires reopening — copy backup into data dir
         let _ = path;
         Err(StorageError::IndexError(
-            "RocksDB restore: stop the node, copy backup directory over data dir, restart".to_string(),
+            "RocksDB restore: stop the node, copy backup directory over data dir, restart"
+                .to_string(),
         ))
     }
 
@@ -957,10 +940,7 @@ mod tests {
     fn test_metadata_roundtrip() {
         let (_dir, s) = temp_store();
         s.set_storage_metadata("test_key", "hello world").unwrap();
-        assert_eq!(
-            s.get_storage_metadata("test_key").unwrap().as_deref(),
-            Some("hello world")
-        );
+        assert_eq!(s.get_storage_metadata("test_key").unwrap().as_deref(), Some("hello world"));
         s.set_storage_metadata("test_key", "").unwrap();
         assert!(s.get_storage_metadata("test_key").unwrap().is_none());
     }
@@ -969,8 +949,7 @@ mod tests {
     fn test_contract_storage() {
         let (_dir, s) = temp_store();
         let cid = ContractId::from_bytes(&[3u8; 32]);
-        s.contract_storage_write(&cid, b"counter", b"\x05\x00\x00\x00\x00\x00\x00\x00")
-            .unwrap();
+        s.contract_storage_write(&cid, b"counter", b"\x05\x00\x00\x00\x00\x00\x00\x00").unwrap();
         let val = s.contract_storage_read(&cid, b"counter").unwrap().unwrap();
         assert_eq!(val, b"\x05\x00\x00\x00\x00\x00\x00\x00");
         s.contract_storage_remove(&cid, b"counter").unwrap();

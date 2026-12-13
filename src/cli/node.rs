@@ -11,14 +11,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+#[cfg(feature = "rocks")]
+use crate::rocksdb_storage::RocksDbStorage;
 use crate::{
     config::{Config, NodeStatus, StorageBackend},
     Account, AnyStorage, BaaLSContractEngine, CustomSync, FeePolicy, Keystore, Ledger, NoopSync,
     PoAConsensus, PublicKey, RedbStorage, Runtime, SledStorage, Storage, SyncLayer, SyncWrapper,
     TlsConfig, Transaction,
 };
-#[cfg(feature = "rocks")]
-use crate::rocksdb_storage::RocksDbStorage;
 
 use crate::cli::{parse_pubkey, text_or_json};
 
@@ -289,10 +289,7 @@ pub fn build_runtime(
     };
 
     consensus.load_authorized_signers_from_storage(&storage)?;
-    storage.set_storage_metadata(
-        "primary_signer",
-        &hex::encode(public_key.to_bytes()),
-    )?;
+    storage.set_storage_metadata("primary_signer", &hex::encode(public_key.to_bytes()))?;
 
     let contract_engine = BaaLSContractEngine::new(storage.clone())?;
 
@@ -1472,28 +1469,35 @@ fn spawn_health_server(
                             }
                         };
                         respond_json(request, status, body);
-
-                    } else if request.method() == &Method::Get && matches!(request_url_str, "/mempool" | "/api/v1/mempool") {
-                        let response_json = (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-                            let txs = runtime.get_mempool()?;
-                            let list: Vec<serde_json::Value> = txs.into_iter().map(|tx| {
-                                serde_json::json!({
-                                    "hash": hex::encode(tx.hash),
-                                    "sender": hex::encode(tx.sender.as_bytes()),
-                                    "nonce": tx.nonce,
-                                    "recipient": format!("{}", tx.recipient),
-                                    "payload": format!("{:?}", tx.payload),
-                                    "gas_limit": tx.gas_limit,
-                                    "gas_price": tx.gas_price,
-                                    "priority": tx.priority,
-                                    "timestamp": tx.timestamp,
-                                })
-                            }).collect();
-                            Ok(serde_json::json!({"pending": list, "count": list.len()}))
-                        })();
+                    } else if request.method() == &Method::Get
+                        && matches!(request_url_str, "/mempool" | "/api/v1/mempool")
+                    {
+                        let response_json =
+                            (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+                                let txs = runtime.get_mempool()?;
+                                let list: Vec<serde_json::Value> = txs
+                                    .into_iter()
+                                    .map(|tx| {
+                                        serde_json::json!({
+                                            "hash": hex::encode(tx.hash),
+                                            "sender": hex::encode(tx.sender.as_bytes()),
+                                            "nonce": tx.nonce,
+                                            "recipient": format!("{}", tx.recipient),
+                                            "payload": format!("{:?}", tx.payload),
+                                            "gas_limit": tx.gas_limit,
+                                            "gas_price": tx.gas_price,
+                                            "priority": tx.priority,
+                                            "timestamp": tx.timestamp,
+                                        })
+                                    })
+                                    .collect();
+                                Ok(serde_json::json!({"pending": list, "count": list.len()}))
+                            })();
                         let (status, body) = match response_json {
                             Ok(json) => (200, json.to_string()),
-                            Err(e) => (500, serde_json::json!({"error": e.to_string()}).to_string())
+                            Err(e) => {
+                                (500, serde_json::json!({"error": e.to_string()}).to_string())
+                            }
                         };
                         respond_json(request, status, body);
                     } else if request.method() == &Method::Get && request_url_str == "/metrics" {
@@ -1953,10 +1957,7 @@ gas_used_per_block {}\n",
 
                                 let ns_id = ContractId::from_bytes(&oracle_namespace_id());
 
-                                let query_string = request_url_str
-                                    .split('?')
-                                    .nth(1)
-                                    .unwrap_or("");
+                                let query_string = request_url_str.split('?').nth(1).unwrap_or("");
                                 let status_filter = query_string
                                     .split('&')
                                     .find(|p| p.starts_with("status="))
@@ -2059,7 +2060,9 @@ gas_used_per_block {}\n",
                                                 if a.claim_id.as_deref() == Some(claim_id)
                                                     || a.attestation_id == claim_id
                                                 {
-                                                    return Ok(serde_json::json!({ "attestation": a }));
+                                                    return Ok(
+                                                        serde_json::json!({ "attestation": a }),
+                                                    );
                                                 }
                                             }
                                         }
@@ -2375,11 +2378,15 @@ pub fn handle_node(
                 });
                 info!("[EVM] EVMSubmitter background task started");
             } else if cfg.oracle.enabled {
-                log::warn!("[EVM] Oracle enabled but EVMSubmitter is misconfigured (see earlier log) — disabled");
+                log::warn!(
+                    "[EVM] Oracle enabled but EVMSubmitter is misconfigured (see earlier log) — disabled"
+                );
             }
 
             // L.1-L.4 — RelayWatcher background task (BaaLS relay bridge)
-            if let Some(watcher) = crate::evm_submitter::RelayWatcher::new(cfg.relay.clone(), cfg.oracle.clone()) {
+            if let Some(watcher) =
+                crate::evm_submitter::RelayWatcher::new(cfg.relay.clone(), cfg.oracle.clone())
+            {
                 std::thread::spawn(move || {
                     let rt = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -2525,7 +2532,9 @@ pub fn handle_node(
             let storage_res: Result<AnyStorage, Box<dyn std::error::Error>> = match backend {
                 "redb" => RedbStorage::new(&data_dir).map(AnyStorage::Redb).map_err(|e| e.into()),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => RocksDbStorage::new(&data_dir).map(AnyStorage::Rocks).map_err(|e| e.into()),
+                "rocks" | "rocksdb" => {
+                    RocksDbStorage::new(&data_dir).map(AnyStorage::Rocks).map_err(|e| e.into())
+                }
                 _ => SledStorage::new(&data_dir).map(AnyStorage::Sled).map_err(|e| e.into()),
             };
 
@@ -2595,7 +2604,9 @@ pub fn handle_node(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             storage.backup_to(&output)?;
@@ -2609,7 +2620,9 @@ pub fn handle_node(
             let storage: AnyStorage = match backend {
                 "redb" => AnyStorage::Redb(RedbStorage::new(&data_dir).map_err(|e| e.to_string())?),
                 #[cfg(feature = "rocks")]
-                "rocks" | "rocksdb" => AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?),
+                "rocks" | "rocksdb" => {
+                    AnyStorage::Rocks(RocksDbStorage::new(&data_dir).map_err(|e| e.to_string())?)
+                }
                 _ => AnyStorage::Sled(SledStorage::new(&data_dir)?),
             };
             storage.restore_from(&input)?;

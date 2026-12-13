@@ -327,15 +327,18 @@ mod phase_k_oracle_tests {
     /// Test the BaaLS WASM Oracle Contract signature validation (Phase K.1)
     #[test]
     fn test_wasm_oracle_contract_signature_verification() {
-        use tempfile::TempDir;
-        use baals::storage::SledStorage;
         use baals::consensus::PoAConsensus;
-        use baals::sync::NoopSync;
         use baals::contracts::BaaLSContractEngine;
         use baals::runtime::Runtime;
-        use baals::types::{Account, Address, ContractId, PublicKey, Transaction, TransactionPayload, TransactionSignature};
+        use baals::storage::SledStorage;
+        use baals::sync::NoopSync;
+        use baals::types::{
+            Account, Address, ContractId, PublicKey, Transaction, TransactionPayload,
+            TransactionSignature,
+        };
         use std::fs;
         use std::time::SystemTime;
+        use tempfile::TempDir;
 
         // 1. Setup BaaLS runtime
         let temp_dir = TempDir::new().unwrap();
@@ -346,9 +349,14 @@ mod phase_k_oracle_tests {
         let test_key = PublicKey::from(consensus_signing_key.verifying_key());
         let contract_engine = BaaLSContractEngine::new(storage.clone()).unwrap();
         let consensus = PoAConsensus::new(test_key, 1000).with_signing_key(consensus_signing_key);
-        let runtime =
-            Runtime::with_mempool_limit(storage.clone(), consensus, contract_engine, NoopSync, 1000)
-                .unwrap();
+        let runtime = Runtime::with_mempool_limit(
+            storage.clone(),
+            consensus,
+            contract_engine,
+            NoopSync,
+            1000,
+        )
+        .unwrap();
         runtime.start().unwrap();
 
         let deployer_key =
@@ -357,8 +365,10 @@ mod phase_k_oracle_tests {
         runtime.create_account(&deployer, Account::Wallet { balance: 1000000, nonce: 0 }).unwrap();
 
         // 2. Read and deploy compiled WASM contract
-        let wasm_path = "contracts/oracle-wasm/target/wasm32-unknown-unknown/release/baals_oracle_wasm.wasm";
-        let wasm_bytes = fs::read(wasm_path).expect("Failed to read compiled baals_oracle_wasm.wasm.");
+        let wasm_path =
+            "contracts/oracle-wasm/target/wasm32-unknown-unknown/release/baals_oracle_wasm.wasm";
+        let wasm_bytes =
+            fs::read(wasm_path).expect("Failed to read compiled baals_oracle_wasm.wasm.");
         let contract_id = runtime.deploy_contract(&deployer, &wasm_bytes, None, 1_000_000).unwrap();
 
         // 3. Create keypairs for ChronoNode and BaaLS Node
@@ -444,14 +454,9 @@ mod phase_k_oracle_tests {
             address: attestation.proof.address.clone(),
         };
         let query_bytes = serde_json::to_vec(&query_input).unwrap();
-        let query_res = runtime.call_contract(
-            &deployer,
-            &contract_id,
-            "query",
-            &[query_bytes],
-            None,
-            1_000_000,
-        ).unwrap();
+        let query_res = runtime
+            .call_contract(&deployer, &contract_id, "query", &[query_bytes], None, 1_000_000)
+            .unwrap();
         let query_attestation: OracleAttestation = serde_json::from_slice(&query_res).unwrap();
         assert_eq!(query_attestation.attestation_id, attestation.attestation_id);
 
@@ -464,14 +469,16 @@ mod phase_k_oracle_tests {
             attestation_json: serde_json::to_string(&attestation_bad_baals).unwrap(),
         };
         let input_bad_baals_bytes = serde_json::to_vec(&input_bad_baals).unwrap();
-        let call_res_bad_baals = runtime.call_contract(
-            &deployer,
-            &contract_id,
-            "record",
-            &[input_bad_baals_bytes],
-            None,
-            1_000_000,
-        ).unwrap();
+        let call_res_bad_baals = runtime
+            .call_contract(
+                &deployer,
+                &contract_id,
+                "record",
+                &[input_bad_baals_bytes],
+                None,
+                1_000_000,
+            )
+            .unwrap();
         assert!(call_res_bad_baals.is_empty(), "recording with bad BaaLS signature must fail");
 
         // 9. Test recording with an INVALID ChronoNode signature (tampered signature string)
@@ -483,15 +490,19 @@ mod phase_k_oracle_tests {
             attestation_json: serde_json::to_string(&attestation_bad_chrono).unwrap(),
         };
         let input_bad_chrono_bytes = serde_json::to_vec(&input_bad_chrono).unwrap();
-        let call_res_bad_chrono = runtime.call_contract(
-            &deployer,
-            &contract_id,
-            "record",
-            &[input_bad_chrono_bytes],
-            None,
-            1_000_000,
-        ).unwrap();
-        assert!(call_res_bad_chrono.is_empty(), "recording with bad ChronoNode signature must fail");
+        let call_res_bad_chrono = runtime
+            .call_contract(
+                &deployer,
+                &contract_id,
+                "record",
+                &[input_bad_chrono_bytes],
+                None,
+                1_000_000,
+            )
+            .unwrap();
+        assert!(
+            call_res_bad_chrono.is_empty(),
+            "recording with bad ChronoNode signature must fail"
+        );
     }
 }
-
