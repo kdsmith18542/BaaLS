@@ -1839,6 +1839,50 @@ gas_used_per_block {}\n",
                                 serde_json::json!({"error": e.to_string()}).to_string(),
                             ),
                         }
+                    } else if request.method() == &Method::Get
+                        && request_url_str.starts_with("/api/v1/oracle/checkpoint/latest/")
+                    {
+                        // GET /api/v1/oracle/checkpoint/latest/{chain}
+                        // Read-only feed for monitors and independent-indexer evidence collectors.
+                        let chain = &request_url_str["/api/v1/oracle/checkpoint/latest/".len()..];
+                        let response_json =
+                            (|| -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>> {
+                                use crate::checkpoint::{
+                                    latest_checkpoint_storage_key, StoredCheckpoint,
+                                };
+                                use crate::oracle::oracle_namespace_id;
+                                use crate::ContractId;
+
+                                if chain.is_empty()
+                                    || chain.len() > 32
+                                    || !chain.is_ascii()
+                                    || chain.contains('/')
+                                {
+                                    return Err("invalid chain id".into());
+                                }
+                                let ns_id = ContractId::from_bytes(&oracle_namespace_id());
+                                let key = latest_checkpoint_storage_key(chain);
+                                match runtime.storage().contract_storage_read(&ns_id, &key)? {
+                                    Some(raw) => {
+                                        let stored: StoredCheckpoint = serde_json::from_slice(&raw)?;
+                                        Ok(Some(serde_json::to_value(&stored)?))
+                                    }
+                                    None => Ok(None),
+                                }
+                            })();
+                        match response_json {
+                            Ok(Some(value)) => respond_json(request, 200, value.to_string()),
+                            Ok(None) => respond_json(
+                                request,
+                                404,
+                                serde_json::json!({"error": "checkpoint not found"}).to_string(),
+                            ),
+                            Err(e) => respond_json(
+                                request,
+                                400,
+                                serde_json::json!({"error": e.to_string()}).to_string(),
+                            ),
+                        }
                     } else if is_oracle_endpoint {
                         // K.2 — POST /api/v1/oracle/attest
                         // ChronoNode submits a DormancyProof; BaaLS verifies the ChronoNode

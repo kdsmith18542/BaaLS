@@ -36,6 +36,15 @@ latest nonce + 1 for the chain.
 The feed is persisted under `oracle:checkpoint:{chain}:{nonce}` and
 `oracle:checkpoint:latest:{chain}` in the oracle namespace.
 
+Read the latest stored checkpoint without creating a new one:
+
+```
+GET /api/v1/oracle/checkpoint/latest/{chain}
+```
+
+It returns the same `{checkpoint, signature, signer, digest}` object (HTTP 404 if none exists)
+and is suitable as a URL input for `scripts/collectIndexerEvidence.js` in the protocol repo.
+
 ## Key separation and configuration
 
 - `BAALS_CHECKPOINT_PRIVATE_KEY`: secp256k1 signer key for EOA mode. Must differ from
