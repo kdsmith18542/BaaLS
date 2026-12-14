@@ -1208,17 +1208,36 @@ impl EVMSubmitter {
                     && attestation.proof.zk_proof.is_some()
                     && attestation.proof.public_inputs.is_some();
 
+                let is_zk_v2 = attestation.proof.zk_proof_version == 2;
                 let new_state = if is_zk {
-                    match self.submit_sp1_attestation(
-                        &attestation,
-                        &evm_wallet,
-                        &hex::decode(attestation.proof.zk_proof.as_deref().unwrap_or(""))?,
-                        &hex::decode(attestation.proof.public_inputs.as_deref().unwrap_or(""))?,
-                    ) {
+                    let proof_bytes =
+                        hex::decode(attestation.proof.zk_proof.as_deref().unwrap_or(""))?;
+                    let public_inputs =
+                        hex::decode(attestation.proof.public_inputs.as_deref().unwrap_or(""))?;
+                    let submit_result = if is_zk_v2 {
+                        self.submit_sp1_attestation_v2(
+                            &attestation,
+                            &evm_wallet,
+                            &proof_bytes,
+                            &public_inputs,
+                        )
+                    } else {
+                        self.submit_sp1_attestation(
+                            &attestation,
+                            &evm_wallet,
+                            &proof_bytes,
+                            &public_inputs,
+                        )
+                    };
+                    match submit_result {
                         Ok(tx_hash) => {
                             info!(
-                                "[EVM] Submitted SP1: chain={} addr={} evm={} tx={}",
-                                chain_id, address, evm_wallet, tx_hash
+                                "[EVM] Submitted SP1 v{}: chain={} addr={} evm={} tx={}",
+                                if is_zk_v2 { 2 } else { 1 },
+                                chain_id,
+                                address,
+                                evm_wallet,
+                                tx_hash
                             );
                             let mut updated = attestation.clone();
                             updated.evm_tx_hash = Some(tx_hash.clone());
@@ -1394,6 +1413,73 @@ impl EVMSubmitter {
             nonce,
             gas_price,
             1_500_000,
+            &self.config.legacy_claim_registry,
+            &calldata,
+            self.config.evm_chain_id,
+        )?;
+
+        let tx_hash = send_raw_tx(&self.config.evm_rpc, &raw_tx)?;
+        Ok(tx_hash)
+    }
+
+    /// Build, sign, and send `submitZkDormancyClaimV2` for a checkpoint-anchored proof.
+    ///
+    /// The signed checkpoint and its signature travel with the ChronoNode proof JSON and are
+    /// persisted in the BaaLS oracle attestation. The reward is read from the registry, and
+    /// `build_sp1_v2_calldata` cross-checks the decoded public values, attestation fields, and
+    /// checkpoint tip/root before the transaction is signed.
+    fn submit_sp1_attestation_v2(
+        &self,
+        attestation: &OracleAttestation,
+        evm_wallet: &str,
+        groth16_proof: &[u8],
+        public_inputs: &[u8],
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let proof = &attestation.proof;
+        let checkpoint =
+            proof.checkpoint.as_ref().ok_or("v2 zk attestation is missing its checkpoint")?;
+        let signature_hex = proof
+            .checkpoint_signature
+            .as_deref()
+            .ok_or("v2 zk attestation is missing checkpoint_signature")?;
+        let checkpoint_signature = hex::decode(signature_hex.trim_start_matches("0x"))?;
+        if checkpoint_signature.len() != 65 {
+            return Err(format!(
+                "checkpoint signature must be 65 bytes, got {}",
+                checkpoint_signature.len()
+            )
+            .into());
+        }
+        let reward_slot = read_zk_reward(
+            &self.config.evm_rpc,
+            &self.config.legacy_claim_registry,
+            &proof.chain_id,
+        )?;
+        let calldata = build_sp1_v2_calldata(
+            groth16_proof,
+            public_inputs,
+            proof,
+            evm_wallet,
+            checkpoint,
+            &checkpoint_signature,
+            reward_slot,
+        )?;
+
+        let nonce = get_nonce(&self.config.evm_rpc, &self.evm_address)?;
+        let gas_price = get_gas_price(&self.config.evm_rpc)?;
+
+        debug!(
+            "[EVM] Building SP1 v2 tx: nonce={} gasPrice={} to={}",
+            nonce, gas_price, self.config.legacy_claim_registry
+        );
+
+        let raw_tx = sign_legacy_tx(
+            &self.signing_key,
+            nonce,
+            gas_price,
+            // v2 checks the EIP-712 checkpoint, 416-byte public values and SMT proof, then
+            // runs the SP1 verifier; give ample headroom over v1's measured ~500k.
+            3_000_000,
             &self.config.legacy_claim_registry,
             &calldata,
             self.config.evm_chain_id,
@@ -1791,6 +1877,15 @@ mod tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
         let attestation = crate::oracle::OracleAttestation {
             proof,
@@ -1850,6 +1945,15 @@ mod tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
         let attestation = crate::oracle::OracleAttestation {
             proof,
@@ -2097,6 +2201,51 @@ mod tests {
     }
 
     #[test]
+    fn v2_attestation_validation_rejects_missing_checkpoint_and_bad_coverage() {
+        let mut proof = crate::oracle::DormancyProof {
+            version: "chrononode:dormancy:v2".into(),
+            chain_id: "bitcoin".into(),
+            address: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".into(),
+            dormant_since_block: 800_000,
+            current_block: 800_010,
+            threshold_blocks: 10,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: Some("0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E".into()),
+            claim_type: 8,
+            confidence_tier: 1,
+            source_tx_hash: None,
+            proof_type: "sp1_groth16_v2".into(),
+            zk_proof: Some("0x1234".into()),
+            zk_proof_bincode: None,
+            public_inputs: Some("0x1234".into()),
+            zk_proof_version: 2,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
+        };
+        assert!(proof.validate_zk_v2().is_err());
+        proof.checkpoint = Some(crate::checkpoint::ZkCheckpoint {
+            source_chain_id: "bitcoin".into(),
+            tip_height: 800_010,
+            tip_hash: format!("0x{}", "11".repeat(32)),
+            indexed_from_height: 0,
+            indexed_height: 800_010,
+            activity_root: format!("0x{}", "22".repeat(32)),
+            checkpoint_time: 1_765_728_000,
+            nonce: 1,
+        });
+        proof.checkpoint_signature = Some(format!("0x{}", "33".repeat(65)));
+        assert!(proof.validate_zk_v2().is_ok());
+
+        proof.checkpoint.as_mut().unwrap().indexed_height = 800_005;
+        proof.checkpoint.as_mut().unwrap().tip_height = 800_005;
+        assert!(proof.validate_zk_v2().is_err());
+    }
+
+    #[test]
     fn v2_calldata_matches_the_ethers_abi_vector() {
         let vector: serde_json::Value =
             serde_json::from_str(include_str!("../test/vectors/zk-v2-calldata.json")).unwrap();
@@ -2172,6 +2321,15 @@ mod tests {
             source_tx_hash: None,
             zk_proof: Some("0x1234".into()),
             public_inputs: Some(format!("0x{}", hex::encode(&public_values))),
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
         let checkpoint = crate::checkpoint::ZkCheckpoint {
             source_chain_id: "bitcoin".into(),

@@ -1865,6 +1865,10 @@ gas_used_per_block {}\n",
                                     .validate_dormancy_threshold()
                                     .map_err(|e| format!("dormancy threshold invalid: {}", e))?;
 
+                                proof
+                                    .validate_zk_v2()
+                                    .map_err(|e| format!("zk v2 proof invalid: {}", e))?;
+
                                 let ns_id = ContractId::from_bytes(&oracle_namespace_id());
                                 let storage_key =
                                     attestation_storage_key(&proof.chain_id, &proof.address);

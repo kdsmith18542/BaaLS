@@ -49,9 +49,21 @@ The EIP-712 domain is `name="BaaLSCheckpoint"`, `version="1"`, and the struct is
 `src/checkpoint.rs` matches the Solidity verifier and the canonical vector
 (`digest 0xf8cc1ddb…b310`, signature `0x3ed9a440…1c1b`).
 
-## Not yet wired
+## Submitter wiring (2026-12-14)
 
-The EVM submitter loop still submits the v1 zk entrypoint. Wiring `submitZkDormancyClaimV2` needs
-ChronoNode to include/select the signed checkpoint for its proof and the submitter to call
-`encode_submit_zk_dormancy_v2`; `zkProofEnabled` stays false until that and the Resurgence
-deployment steps land.
+The EVM submitter loop now dispatches zk attestations by `proof.zk_proof_version`:
+
+- `zk_proof_version == 2`: requires `checkpoint` + 65-byte `checkpoint_signature` in the proof
+  JSON, reads the reward from `LegacyClaimRegistry.zkRewardPerClaim(chain)`, calls
+  `build_sp1_v2_calldata` (which decodes and cross-checks the 416-byte public-values blob against
+  the attestation and signed checkpoint), and sends `submitZkDormancyClaimV2` with a 3,000,000 gas
+  limit.
+- otherwise: legacy v1 `submitZkDormancyClaim` path unchanged.
+
+`POST /api/v1/oracle/attest` rejects structurally invalid v2 proofs before storing/counter-signing:
+missing checkpoint/signature, chain mismatch, coverage failure, zero tip/root, or malformed
+signature length. ChronoNode attaches the checkpoint by first POSTing the index tip/coverage/root
+to `/api/v1/oracle/checkpoint`; the signed response is embedded in its proof JSON.
+
+The submitter still never signs checkpoints; the checkpoint private key is a separate env secret
+(`BAALS_CHECKPOINT_PRIVATE_KEY`) and is rejected if it equals `BAALS_EVM_PRIVATE_KEY`.
