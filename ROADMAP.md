@@ -32,7 +32,7 @@ BaaLS is the core runtime in a multi-project blockchain ecosystem. The full stac
 | Project | Path | Stack | Status |
 |---------|------|-------|--------|
 | BaaLS | `G:\BACKUP\baals` | Rust | Live — 2 validators on VPS |
-| Canvas Contracts | `G:\BACKUP\canvascontract` | Rust/React/Tauri | ~65% — WASM codegen needs implementation |
+| Canvas Contracts | [`kdsmith18542/CanvasContracts`](https://github.com/kdsmith18542/CanvasContracts) | Rust/React/Tauri | Active — artifact pipeline, hybrid signing, node-pack registry, 39 node types; BaaLS HTTP deploy; DormancyOracle simulation only |
 | ChronoNode | `G:\BACKUP\chrononode\chrononode` | Rust (6 crates, ~43k LOC) | Mid-beta — working binary, Docker/K8s, BaaLS adapter functional |
 | Resurgence Protocol | `G:\BACKUP\resurgence-protocol` | Solidity/TypeScript | 107 tests pass — porting to BaaLS WASM |
 | Trellis | `C:\...\GrindSquad.Online\sub-projects\trellis` | F# / .NET 10 | Working — future BaaLS developer tooling |
@@ -117,26 +117,28 @@ ChronoNode already has a functional BaaLS adapter (`chrononode-adapter-baals`). 
 
 Finish the visual contract builder so developers can build WASM contracts without writing Rust directly.
 
-### Critical Gap — ✅ RESOLVED
+### Status — Active (updated 2026-12-14)
 
-The `AST → WASM` codegen is **fully implemented** (1015 lines in `canvascontract/src/compiler/wasm_gen.rs`). The compilation pipeline (Graph IR → AST → validator → WASM codegen → wasmtime validation) produces real WASM modules. 9 tests pass including wasmtime execution tests for arithmetic, conditionals, storage, and imports for all 4 host function families (baals, crypto, chrononode, resurgence).
+- `AST -> WASM` codegen is implemented for the `baals-wasm-v1` target in `src/compiler/wasm_gen.rs`. All 39 node types validate and simulate; the BaaLS backend lowers core control/logic/arithmetic, storage, runtime context, `EmitEvent`, `Revert` and `HashSha256` to BaaLS `env` host functions. Signature checks, proof decoding, ChronoNode, Resurgence, cross-contract calls and value transfer are still refused for BaaLS compilation (they remain simulation-only).
+- Verifiable artifact pipeline is complete: `artifact build/verify/sign/inspect/keygen`, canonical graph/WIT hashes, safety report, deterministic `node-pack.lock`, and hybrid Ed25519 + ML-DSA-65 signatures with `--trusted-signers`.
+- Node-pack registry ships 8 official `canvas.nodepack.v1` packs covering all 39 built-in nodes.
+- BaaLS HTTP client is live (JWT auth, `/api/v1/contracts/deploy`, invoke, state, proofs, finality); the in-memory mock is used only when explicitly configured. Default local BaaLS API port is 18080.
+- React + Tauri desktop editor includes the 39-node palette, toolbar compile/validate/simulate/deploy, Registry pages (Projects/Templates/Node Packs) and debugger panel.
 
 ### Steps
 
-1. ~~Implement real WASM codegen from Canvas AST (replace hardcoded stub)~~ ✅ DONE
-2. Wire BaaLS deployment to live endpoints (replace mock BaalsClient)
-3. ~~Complete remaining frontend node types in React palette~~ ✅ DONE — now 39 node types across 8 categories
-4. ~~Connect debugger/timeline view to ChronoNode for contract execution history~~ ✅ DONE — simulation trace panel with per-step input/output/error
-5. Test end-to-end: build contract visually → compile → deploy to BaaLS → verify execution
+1. ~~Implement real WASM codegen from Canvas AST~~ — DONE
+2. ~~Wire BaaLS deployment to live endpoints (replace mock BaalsClient)~~ — DONE (HTTP client; explicit mock only)
+3. ~~Complete remaining frontend node types in React palette~~ — DONE (39 node types across 8 categories)
+4. ~~Connect debugger/timeline view to ChronoNode for contract execution history~~ — DONE (simulation trace + history panel)
+5. Test end-to-end against a live BaaLS node (build -> compile -> deploy -> verify execution) — OPEN
+6. Add byte-array host support for crypto/proof/ChronoNode/Resurgence nodes (unblocks DormancyOracle BaaLS builds) — OPEN
+7. Send `X-API-Key` from the ChronoNode client when `CHRONONODE_API_KEY` is configured — OPEN
 
 ### Current State
 
-- ~85% feature complete
-- Backend compiler pipeline works end-to-end (Graph IR → AST → validator → WASM codegen → wasmtime validation)
-- CLI functional (compile, simulate, validate, deploy, editor commands)
-- React frontend with drag-and-drop canvas, 39 node types, 8 categories, compilation + simulation workflows
-- 39 node types implemented (logic, arithmetic, control flow, state, crypto, BaaLS runtime, ChronoNode, Resurgence)
-
+- Core compiler pipeline, artifact workflow, hybrid signing, node-pack registry and desktop editor are active.
+- Canonical ecosystem endpoints: `https://resurge.cc`, `https://baals.resurge.cc`, `https://chrono.resurge.cc` (aliases under `baals.network` remain live; local BaaLS default `127.0.0.1:18080`).
 ---
 
 ## Phase 4: Trellis Integration (Future)
