@@ -1,0 +1,6 @@
+target/
+.git/
+.github/
+contracts/*/target/
+coverage/
+*.log
