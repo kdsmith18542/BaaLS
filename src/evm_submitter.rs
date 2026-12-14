@@ -17,7 +17,6 @@ use k256::ecdsa::signature::hazmat::PrehashSigner;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +31,147 @@ fn keccak256(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     hasher.finalize(&mut out);
     out
+}
+
+/// Canonicalize a wallet string the same way ChronoNode does before it builds an SMT key.
+/// Bitcoin bech32/bech32m is lowercased and mixed case is rejected; base58 stays case-sensitive.
+fn canonicalize_wallet(
+    chain_id: &str,
+    address: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let trimmed = address.trim();
+    if trimmed.is_empty() {
+        return Err("wallet address is empty".into());
+    }
+    if trimmed.len() > 128 {
+        return Err("wallet address is longer than 128 bytes".into());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("wallet address contains whitespace".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if chain_id.eq_ignore_ascii_case("bitcoin") && lower.starts_with("bc1") {
+        let has_lower = trimmed.chars().any(|c| c.is_ascii_lowercase());
+        let has_upper = trimmed.chars().any(|c| c.is_ascii_uppercase());
+        if has_lower && has_upper {
+            return Err("mixed-case bech32 address is not canonical".into());
+        }
+        return Ok(lower);
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Chain name as a right-padded Solidity bytes32.
+fn chain_id_slot(chain_id: &str) -> [u8; 32] {
+    let mut slot = [0u8; 32];
+    let bytes = chain_id.as_bytes();
+    let n = bytes.len().min(32);
+    slot[..n].copy_from_slice(&bytes[..n]);
+    slot
+}
+
+/// Canonical `sourceAddressHash = keccak256(bytes(canonicalWallet))`.
+fn source_address_hash(wallet: &str) -> [u8; 32] {
+    keccak256(wallet.as_bytes())
+}
+
+fn u64_word(value: u64) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[24..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+
+/// v1 proof hash: `keccak256(abi.encodePacked(bytes32 chain, string wallet, uint64 dormant,
+/// uint64 current, uint64 threshold))`. This is what `DormancyRewardController.verifyZkProof`
+/// checks for the v1 entrypoint.
+fn v1_proof_hash(
+    chain_id: &str,
+    wallet: &str,
+    dormant_since: u64,
+    current: u64,
+    threshold: u64,
+) -> [u8; 32] {
+    let mut packed = Vec::new();
+    packed.extend_from_slice(&chain_id_slot(chain_id));
+    packed.extend_from_slice(wallet.as_bytes());
+    packed.extend_from_slice(&dormant_since.to_be_bytes());
+    packed.extend_from_slice(&current.to_be_bytes());
+    packed.extend_from_slice(&threshold.to_be_bytes());
+    keccak256(&packed)
+}
+
+/// v2 proof hash: `keccak256(abi.encode(bytes32 chain, string wallet, uint64 dormant,
+/// uint64 current, uint64 threshold, bytes32 tipHash, bytes32 activityRoot))`.
+fn v2_proof_hash(
+    chain_id: &str,
+    wallet: &str,
+    dormant_since: u64,
+    current: u64,
+    threshold: u64,
+    tip_hash: &[u8; 32],
+    activity_root: &[u8; 32],
+) -> [u8; 32] {
+    let wallet_bytes = wallet.as_bytes();
+    let padded = wallet_bytes.len().div_ceil(32) * 32;
+    let mut encoded = Vec::with_capacity(224 + padded + 32);
+    encoded.extend_from_slice(&chain_id_slot(chain_id));
+    encoded.extend_from_slice(&u64_word(224)); // offset of the string tail (7 head words)
+    encoded.extend_from_slice(&u64_word(dormant_since));
+    encoded.extend_from_slice(&u64_word(current));
+    encoded.extend_from_slice(&u64_word(threshold));
+    encoded.extend_from_slice(tip_hash);
+    encoded.extend_from_slice(activity_root);
+    encoded.extend_from_slice(&u64_word(wallet_bytes.len() as u64));
+    encoded.extend_from_slice(wallet_bytes);
+    encoded.resize(224 + padded + 32, 0);
+    keccak256(&encoded)
+}
+
+/// Selector for LegacyClaimRegistry.zkRewardPerClaim(bytes32).
+fn zk_reward_per_claim_selector() -> [u8; 4] {
+    let h = keccak256(b"zkRewardPerClaim(bytes32)");
+    [h[0], h[1], h[2], h[3]]
+}
+
+/// Read the governance-set fixed zk reward from the registry (no local reward formula).
+fn read_zk_reward(
+    rpc_url: &str,
+    registry: &str,
+    chain_id: &str,
+) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    let mut data = Vec::with_capacity(36);
+    data.extend_from_slice(&zk_reward_per_claim_selector());
+    data.extend_from_slice(&chain_id_slot(chain_id));
+    let result = rpc_call(
+        rpc_url,
+        "eth_call",
+        serde_json::json!([
+            {"to": registry, "data": format!("0x{}", hex::encode(data))},
+            "latest"
+        ]),
+    )?;
+    let hex_str = result.as_str().ok_or("zkRewardPerClaim result not a string")?;
+    let bytes = hex::decode(hex_str.trim_start_matches("0x"))?;
+    if bytes.len() != 32 {
+        return Err(format!("zkRewardPerClaim returned {} bytes", bytes.len()).into());
+    }
+    let mut slot = [0u8; 32];
+    slot.copy_from_slice(&bytes);
+    if slot == [0u8; 32] {
+        return Err("zkRewardPerClaim is zero; refusing to submit".into());
+    }
+    Ok(slot)
+}
+
+/// The registry's zk reward slot as wei. Amounts that do not fit in 128 bits are refused:
+/// no spend limit could cover them.
+fn reward_slot_wei(slot: &[u8; 32]) -> Result<u128, String> {
+    if slot[..16].iter().any(|b| *b != 0) {
+        return Err("zkRewardPerClaim does not fit in 128 bits; refusing to submit".to_string());
+    }
+    let mut low = [0u8; 16];
+    low.copy_from_slice(&slot[16..]);
+    Ok(u128::from_be_bytes(low))
 }
 
 /// 4-byte selector for submitLegacyClaim
@@ -100,12 +240,9 @@ fn encode_submit_legacy_claim(
     let copy_len = chain_id_bytes.len().min(32);
     chain_id_slot[..copy_len].copy_from_slice(&chain_id_bytes[..copy_len]);
 
-    // 2. sourceAddressHash: Sha256 of address
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(proof.address.as_bytes());
-    let source_address_hash = hasher.finalize();
-    let mut address_hash_slot = [0u8; 32];
-    address_hash_slot.copy_from_slice(&source_address_hash);
+    // 2. sourceAddressHash: keccak256(bytes(canonical wallet)), the value the controller checks.
+    let canonical_address = canonicalize_wallet(&proof.chain_id, &proof.address)?;
+    let address_hash_slot = source_address_hash(&canonical_address);
 
     // 3. evmWallet: address (20 bytes, left-padded with 12 zeros)
     let wallet_hex = evm_wallet_hex.trim_start_matches("0x");
@@ -116,13 +253,14 @@ fn encode_submit_legacy_claim(
     let mut wallet_slot = [0u8; 32];
     wallet_slot[12..].copy_from_slice(&wallet_bytes);
 
-    // 4. proofHash: bytes32
-    let mut proof_hash_slot = [0u8; 32];
-    if let Some(ph_str) = &attestation.proof_hash {
-        let ph_bytes = hex::decode(ph_str.trim_start_matches("0x"))?;
-        let ph_copy = ph_bytes.len().min(32);
-        proof_hash_slot[..ph_copy].copy_from_slice(&ph_bytes[..ph_copy]);
-    }
+    // 4. proofHash: canonical v1 packed hash, including threshold_blocks.
+    let proof_hash_slot = v1_proof_hash(
+        &proof.chain_id,
+        &canonical_address,
+        proof.dormant_since_block,
+        proof.current_block,
+        proof.threshold_blocks,
+    );
 
     // 5. sourceTxHash: bytes32
     let mut source_tx_hash_slot = [0u8; 32];
@@ -200,6 +338,7 @@ fn encode_submit_zk_dormancy(
     dormant_since_block: u64,
     current_block: u64,
     threshold_blocks: u64,
+    reward_slot: [u8; 32],
     attestation: &OracleAttestation,
     evm_wallet_hex: &str,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -211,12 +350,9 @@ fn encode_submit_zk_dormancy(
     let copy_len = chain_id_bytes.len().min(32);
     chain_id_slot[..copy_len].copy_from_slice(&chain_id_bytes[..copy_len]);
 
-    // 2. sourceAddressHash: Sha256 of address
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(proof.address.as_bytes());
-    let source_address_hash = hasher.finalize();
-    let mut address_hash_slot = [0u8; 32];
-    address_hash_slot.copy_from_slice(&source_address_hash);
+    // 2. sourceAddressHash: keccak256(bytes(canonical wallet)), not SHA-256.
+    let canonical_address = canonicalize_wallet(&proof.chain_id, wallet_address)?;
+    let address_hash_slot = source_address_hash(&canonical_address);
 
     // 3. evmWallet: address (20 bytes, left-padded with 12 zeros)
     let wallet_hex = evm_wallet_hex.trim_start_matches("0x");
@@ -227,13 +363,14 @@ fn encode_submit_zk_dormancy(
     let mut wallet_slot = [0u8; 32];
     wallet_slot[12..].copy_from_slice(&wallet_bytes);
 
-    // 4. proofHash: bytes32
-    let mut proof_hash_slot = [0u8; 32];
-    if let Some(ph_str) = &attestation.proof_hash {
-        let ph_bytes = hex::decode(ph_str.trim_start_matches("0x"))?;
-        let ph_copy = ph_bytes.len().min(32);
-        proof_hash_slot[..ph_copy].copy_from_slice(&ph_bytes[..ph_copy]);
-    }
+    // 4. proofHash: canonical v1 packed hash, including threshold_blocks.
+    let proof_hash_slot = v1_proof_hash(
+        &proof.chain_id,
+        &canonical_address,
+        dormant_since_block,
+        current_block,
+        threshold_blocks,
+    );
 
     // 5. sourceTxHash: bytes32
     let mut source_tx_hash_slot = [0u8; 32];
@@ -260,10 +397,7 @@ fn encode_submit_zk_dormancy(
     let mut dormancy_slot = [0u8; 32];
     dormancy_slot[24..].copy_from_slice(&dormancy_seconds.to_be_bytes());
 
-    // 10. rewardAmount: uint256
-    let reward_wei = claim_reward_wei(proof);
-    let mut reward_slot = [0u8; 32];
-    reward_slot[16..].copy_from_slice(&reward_wei.to_be_bytes());
+    // 10. rewardAmount: read from the registry, never a local multiplier table.
 
     // 11. campaignId: uint256
     let campaign_id_slot = [0u8; 32];
@@ -282,7 +416,7 @@ fn encode_submit_zk_dormancy(
     let groth16_offset = static_head_len;
     let public_inputs_offset =
         groth16_offset + 32 + ((groth16_proof.len() as u64).div_ceil(32) * 32);
-    let wallet_address_bytes = wallet_address.as_bytes();
+    let wallet_address_bytes = canonical_address.as_bytes();
     let wallet_address_offset =
         public_inputs_offset + 32 + ((public_inputs.len() as u64).div_ceil(32) * 32);
 
@@ -342,6 +476,160 @@ fn encode_submit_zk_dormancy(
     calldata.extend_from_slice(&wallet_addr_padded);
 
     Ok(calldata)
+}
+
+/// Fields of the v2 `ZkClaimV2` tuple passed to LegacyClaimRegistry.
+#[derive(Debug, Clone)]
+pub struct ZkClaimV2Data {
+    pub chain_id: String,
+    pub wallet: String,
+    pub dormant_since: u64,
+    pub current: u64,
+    pub threshold: u64,
+    pub recipient: String,
+    pub last_activity: u64,
+    pub first_seen: u64,
+}
+
+/// Fields of the signed `ZkCheckpoint` tuple passed to LegacyClaimRegistry.
+#[derive(Debug, Clone)]
+pub struct ZkCheckpointData {
+    pub tip_height: u64,
+    pub tip_hash: [u8; 32],
+    pub indexed_from_height: u64,
+    pub indexed_height: u64,
+    pub activity_root: [u8; 32],
+    pub checkpoint_time: u64,
+    pub nonce: u64,
+}
+
+/// 4-byte selector for submitZkDormancyClaimV2.
+fn submit_zk_dormancy_v2_selector() -> [u8; 4] {
+    let sig = b"submitZkDormancyClaimV2(bytes,bytes,(bytes32,string,uint64,uint64,uint64,address,uint64,uint64),(bytes32,uint64,bytes32,uint64,uint64,bytes32,uint64,uint64),bytes,(bytes32,bytes32,address,bytes32,bytes32,uint8,uint8,uint256,uint256,uint256,uint256))";
+    let h = keccak256(sig);
+    [h[0], h[1], h[2], h[3]]
+}
+
+fn padded_len(n: usize) -> usize {
+    n.div_ceil(32) * 32
+}
+
+fn push_tail(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&u64_word(data.len() as u64));
+    out.extend_from_slice(data);
+    out.resize(out.len() + (padded_len(data.len()) - data.len()), 0);
+}
+
+fn evm_address_slot(address: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    let bytes = hex::decode(address.trim_start_matches("0x"))?;
+    if bytes.len() != 20 {
+        return Err(format!("EVM address must be 20 bytes, got {}", bytes.len()).into());
+    }
+    if bytes.iter().all(|b| *b == 0) {
+        return Err("EVM address must not be zero".into());
+    }
+    let mut slot = [0u8; 32];
+    slot[12..].copy_from_slice(&bytes);
+    Ok(slot)
+}
+
+/// ABI-encode a call to `LegacyClaimRegistry.submitZkDormancyClaimV2`.
+///
+/// The registry's v2 entrypoint takes `(bytes proof, bytes publicInputs, ZkClaimV2, ZkCheckpoint,
+/// bytes checkpointSignature, LegacyClaim)`. `ZkClaimV2` is dynamic because of its wallet string;
+/// `ZkCheckpoint` and `LegacyClaim` are static tuples inlined in the head.
+/// `reward_slot` must come from the registry's `zkRewardPerClaim(chain)`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_submit_zk_dormancy_v2(
+    groth16_proof: &[u8],
+    public_inputs: &[u8],
+    claim: &ZkClaimV2Data,
+    checkpoint: &ZkCheckpointData,
+    checkpoint_signature: &[u8],
+    reward_slot: [u8; 32],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let wallet = canonicalize_wallet(&claim.chain_id, &claim.wallet)?;
+    let chain_slot = chain_id_slot(&claim.chain_id);
+    let source_hash = source_address_hash(&wallet);
+    let recipient_slot = evm_address_slot(&claim.recipient)?;
+    let proof_hash = v2_proof_hash(
+        &claim.chain_id,
+        &wallet,
+        claim.dormant_since,
+        claim.current,
+        claim.threshold,
+        &checkpoint.tip_hash,
+        &checkpoint.activity_root,
+    );
+
+    // Head: 3 dynamic offsets + 8 checkpoint words + 1 signature offset + 11 legacy-claim words.
+    let head_words: usize = 3 + 8 + 1 + 11;
+    let head_len = head_words * 32;
+    let proof_offset = head_len;
+    let public_inputs_offset = proof_offset + 32 + padded_len(groth16_proof.len());
+    let zk_claim_offset = public_inputs_offset + 32 + padded_len(public_inputs.len());
+
+    // ZkClaimV2: 8 head words + string tail.
+    let wallet_bytes = wallet.as_bytes();
+    let zk_claim_size = 8 * 32 + 32 + padded_len(wallet_bytes.len());
+    let checkpoint_signature_offset = zk_claim_offset + zk_claim_size;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&submit_zk_dormancy_v2_selector());
+
+    // Head.
+    out.extend_from_slice(&u64_word(proof_offset as u64));
+    out.extend_from_slice(&u64_word(public_inputs_offset as u64));
+    out.extend_from_slice(&u64_word(zk_claim_offset as u64));
+
+    // ZkCheckpoint tuple (8 static words), including its sourceChainId.
+    out.extend_from_slice(&chain_slot);
+    out.extend_from_slice(&u64_word(checkpoint.tip_height));
+    out.extend_from_slice(&checkpoint.tip_hash);
+    out.extend_from_slice(&u64_word(checkpoint.indexed_from_height));
+    out.extend_from_slice(&u64_word(checkpoint.indexed_height));
+    out.extend_from_slice(&checkpoint.activity_root);
+    out.extend_from_slice(&u64_word(checkpoint.checkpoint_time));
+    out.extend_from_slice(&u64_word(checkpoint.nonce));
+
+    out.extend_from_slice(&u64_word(checkpoint_signature_offset as u64));
+
+    // LegacyClaim tuple (11 static words).
+    out.extend_from_slice(&chain_slot);
+    out.extend_from_slice(&source_hash);
+    out.extend_from_slice(&recipient_slot);
+    out.extend_from_slice(&proof_hash);
+    out.extend_from_slice(&[0u8; 32]); // sourceTxHash: zk claims have none
+    let mut claim_type = [0u8; 32];
+    claim_type[31] = 8; // ZkDormancyProof
+    out.extend_from_slice(&claim_type);
+    let mut confidence = [0u8; 32];
+    confidence[31] = 1; // informational in v2
+    out.extend_from_slice(&confidence);
+    let mut last_seen = [0u8; 32];
+    last_seen[24..].copy_from_slice(&checkpoint.checkpoint_time.to_be_bytes());
+    out.extend_from_slice(&last_seen);
+    out.extend_from_slice(&[0u8; 32]); // dormancySeconds must be 0 in v2
+    out.extend_from_slice(&reward_slot);
+    out.extend_from_slice(&[0u8; 32]); // campaignId
+
+    // Tails in parameter order.
+    push_tail(&mut out, groth16_proof);
+    push_tail(&mut out, public_inputs);
+
+    // ZkClaimV2 tail (head words then string tail; offset 256).
+    out.extend_from_slice(&chain_slot);
+    out.extend_from_slice(&u64_word(8 * 32));
+    out.extend_from_slice(&u64_word(claim.dormant_since));
+    out.extend_from_slice(&u64_word(claim.current));
+    out.extend_from_slice(&u64_word(claim.threshold));
+    out.extend_from_slice(&recipient_slot);
+    out.extend_from_slice(&u64_word(claim.last_activity));
+    out.extend_from_slice(&u64_word(claim.first_seen));
+    push_tail(&mut out, wallet_bytes);
+
+    push_tail(&mut out, checkpoint_signature);
+    Ok(out)
 }
 
 // ── RLP encoding ──────────────────────────────────────────────────────────────
@@ -698,10 +986,18 @@ impl EVMSubmitter {
     /// is ours and untampered, the ChronoNode signer is pinned, and the reward fits
     /// inside the signing limits. Charges the limiter on success.
     fn guard_claim(&self, attestation: &OracleAttestation) -> Result<(), String> {
+        self.guard_claim_amount(attestation, claim_reward_wei(&attestation.proof))
+    }
+
+    /// Check the attestation and charge `reward` (wei) to the spend limits.
+    fn guard_claim_amount(
+        &self,
+        attestation: &OracleAttestation,
+        reward: u128,
+    ) -> Result<(), String> {
         let expected =
             self.baals_pubkey.ok_or("no BaaLS attestation key set; refusing to submit")?;
         self.policy.verify_for_submit(attestation, &expected)?;
-        let reward = claim_reward_wei(&attestation.proof);
         let mut limiter =
             self.limiter.lock().map_err(|_| "spend limiter lock poisoned".to_string())?;
         limiter.try_consume_for(&claim_spend_id(&attestation.proof), reward, unix_now())
@@ -992,8 +1288,14 @@ impl EVMSubmitter {
         groth16_proof: &[u8],
         public_inputs: &[u8],
     ) -> Result<String, Box<dyn std::error::Error>> {
-        self.guard_claim(attestation)?;
         let proof = &attestation.proof;
+        let reward_slot = read_zk_reward(
+            &self.config.evm_rpc,
+            &self.config.legacy_claim_registry,
+            &proof.chain_id,
+        )?;
+        // Charge the spend limits with the amount the registry will actually mint.
+        self.guard_claim_amount(attestation, reward_slot_wei(&reward_slot)?)?;
 
         let calldata = encode_submit_zk_dormancy(
             groth16_proof,
@@ -1002,6 +1304,7 @@ impl EVMSubmitter {
             proof.dormant_since_block,
             proof.current_block,
             proof.threshold_blocks,
+            reward_slot,
             attestation,
             evm_wallet,
         )?;
@@ -1586,6 +1889,15 @@ mod tests {
     }
 
     #[test]
+    fn zk_reward_slot_is_charged_as_wei() {
+        let mut slot = [0u8; 32];
+        slot[16..].copy_from_slice(&(5 * crate::submit_guard::WEI_PER_TOKEN).to_be_bytes());
+        assert_eq!(reward_slot_wei(&slot).unwrap(), 5 * crate::submit_guard::WEI_PER_TOKEN);
+        slot[0] = 1;
+        assert!(reward_slot_wei(&slot).is_err());
+    }
+
+    #[test]
     fn replacement_proof_gets_its_own_spend_id() {
         let first = reward_test_proof(0, 525_600);
         let mut retry = first.clone();
@@ -1816,5 +2128,91 @@ mod tests {
         let key2 =
             "0xsender:0000000000000000000000000000000000000000000000000000000000000001".to_string();
         assert!(!state.processed.contains(&key2));
+    }
+    fn vector_claim() -> ZkClaimV2Data {
+        ZkClaimV2Data {
+            chain_id: "bitcoin".into(),
+            wallet: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".into(),
+            dormant_since: 800_000,
+            current: 800_010,
+            threshold: 10,
+            recipient: "0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E".into(),
+            last_activity: 790_000,
+            first_seen: 1_000,
+        }
+    }
+
+    fn vector_checkpoint() -> ZkCheckpointData {
+        ZkCheckpointData {
+            tip_height: 800_010,
+            tip_hash: [0x11u8; 32],
+            indexed_from_height: 0,
+            indexed_height: 800_010,
+            activity_root: [0x22u8; 32],
+            checkpoint_time: 1_765_728_000,
+            nonce: 7,
+        }
+    }
+
+    #[test]
+    fn canonical_hashes_match_solidity_and_chrononode_vectors() {
+        let wallet = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        let source = source_address_hash(wallet);
+        assert_eq!(
+            hex::encode(source),
+            "664749bc041993bf56b9e8b233b9ddcc8abc7742f5a82f015a0d2256e0869a91"
+        );
+        let v1 = v1_proof_hash("bitcoin", wallet, 800_000, 800_010, 10);
+        assert_eq!(
+            hex::encode(v1),
+            "4a7cf0e411502a45ff7ad8ce213d54e9a2dbf565832ab95fc85efd89b90dbc90"
+        );
+        let v2 =
+            v2_proof_hash("bitcoin", wallet, 800_000, 800_010, 10, &[0x11u8; 32], &[0x22u8; 32]);
+        assert_eq!(
+            hex::encode(v2),
+            "8afcef3b6c6875bd40e0ec2687ec94eb26f3ec7de52b345c252f984cb6410dcc"
+        );
+        assert_eq!(hex::encode(zk_reward_per_claim_selector()), "c39644f5");
+        assert_eq!(hex::encode(submit_zk_dormancy_v2_selector()), "22122b81");
+    }
+
+    #[test]
+    fn wallet_canonicalization_matches_chrononode() {
+        let lower =
+            canonicalize_wallet("bitcoin", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq").unwrap();
+        let upper =
+            canonicalize_wallet("bitcoin", "BC1QAR0SRRR7XFKVY5L643LYDNW9RE59GTZZWF5MDQ").unwrap();
+        assert_eq!(lower, upper);
+        assert!(
+            canonicalize_wallet("bitcoin", "Bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq").is_err()
+        );
+        assert_eq!(
+            canonicalize_wallet("bitcoin", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa").unwrap(),
+            "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+        );
+        assert!(canonicalize_wallet("bitcoin", "  ").is_err());
+        assert!(canonicalize_wallet("bitcoin", &"x".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn v2_calldata_matches_the_ethers_abi_vector() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../test/vectors/zk-v2-calldata.json")).unwrap();
+        let expected = vector["calldata"].as_str().unwrap();
+        let reward = vector["args"]["reward_wei"].as_str().unwrap().parse::<u128>().unwrap();
+        let mut reward_slot = [0u8; 32];
+        reward_slot[16..].copy_from_slice(&reward.to_be_bytes());
+
+        let calldata = encode_submit_zk_dormancy_v2(
+            &hex::decode("1234").unwrap(),
+            &hex::decode("abcdef").unwrap(),
+            &vector_claim(),
+            &vector_checkpoint(),
+            &[0x33u8; 65],
+            reward_slot,
+        )
+        .unwrap();
+        assert_eq!(format!("0x{}", hex::encode(&calldata)), expected);
     }
 }
