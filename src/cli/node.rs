@@ -29,10 +29,10 @@ pub enum NodeCommands {
         config: Option<PathBuf>,
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        /// API listen port. Precedence: explicit --port flag > BAALS_PORT env
-        /// > config file `node.port` > default 18080. Omit the flag to honor
-        /// the env/file chain; passing it always wins. (Health endpoint port
-        /// is separate: BAALS_HEALTH_PORT env / `node.health_port`, 18080.)
+        /// API listen port. Precedence, highest first: explicit --port flag, BAALS_PORT env,
+        /// config file `node.port`, default 18080. Omit the flag to honor the env/file chain;
+        /// passing it always wins. (Health endpoint port is separate: BAALS_HEALTH_PORT env /
+        /// `node.health_port`, 18080.)
         #[arg(short, long)]
         port: Option<u16>,
         #[arg(long, default_value_t = false)]

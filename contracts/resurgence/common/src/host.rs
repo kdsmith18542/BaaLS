@@ -1,5 +1,9 @@
 //! Raw FFI bindings to BaaLS host functions.
 
+// The BaaLS runtime registers host functions under the "env" module (src/contracts.rs
+// `func_wrap("env", ...)`). Naming it keeps them as imports: newer rustc no longer links
+// wasm32 with undefined symbols.
+#[link(wasm_import_module = "env")]
 extern "C" {
     pub fn baals_storage_read(
         key_ptr: i32,

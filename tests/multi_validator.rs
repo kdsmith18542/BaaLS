@@ -195,12 +195,14 @@ fn test_round_robin_expected_signer() {
     consensus.add_authorized_signer(pk2);
     consensus.add_authorized_signer(pk3);
 
-    // All signers: [pk1, pk2, pk3]
-    assert_eq!(consensus.expected_signer_for_index(0).to_bytes(), pk1.to_bytes());
-    assert_eq!(consensus.expected_signer_for_index(1).to_bytes(), pk2.to_bytes());
-    assert_eq!(consensus.expected_signer_for_index(2).to_bytes(), pk3.to_bytes());
-    assert_eq!(consensus.expected_signer_for_index(3).to_bytes(), pk1.to_bytes()); // wraps
-    assert_eq!(consensus.expected_signer_for_index(7).to_bytes(), pk2.to_bytes());
+    // The schedule is every signer sorted by public-key bytes, the same on every node.
+    let mut order = [pk1, pk2, pk3];
+    order.sort_by_key(|pk| pk.to_bytes());
+    assert_eq!(consensus.expected_signer_for_index(0).to_bytes(), order[0].to_bytes());
+    assert_eq!(consensus.expected_signer_for_index(1).to_bytes(), order[1].to_bytes());
+    assert_eq!(consensus.expected_signer_for_index(2).to_bytes(), order[2].to_bytes());
+    assert_eq!(consensus.expected_signer_for_index(3).to_bytes(), order[0].to_bytes()); // wraps
+    assert_eq!(consensus.expected_signer_for_index(7).to_bytes(), order[1].to_bytes());
     // 7 % 3 = 1
 }
 
@@ -215,13 +217,16 @@ fn test_round_robin_violation_rejected() {
     consensus.add_authorized_signer(pk2);
     consensus.add_authorized_signer(pk3);
 
-    // generate_block will pick pk2 (index 1) for round-robin, but pk1 is the signing key
-    // This means block generation will fail or produce a block signed by wrong key
-    // Instead, manually craft a block signed by pk1 for slot 1 (should be pk2)
+    // The schedule is the signers sorted by key bytes. Sign the block one slot after pk1's own
+    // slot: pk1 is not the expected signer there, but the 1-slot grace window must accept it.
+    let mut order = [pk1, pk2, pk3];
+    order.sort_by_key(|pk| pk.to_bytes());
+    let pk1_slot = order.iter().position(|pk| pk.to_bytes() == pk1.to_bytes()).unwrap() as u64;
+    let index = 3 + (pk1_slot + 1) % 3;
     let mut meta = std::collections::BTreeMap::new();
     meta.insert("signer".to_string(), hex::encode(pk1.to_bytes()));
     let mut block = Block {
-        index: 1,
+        index,
         timestamp: 1_700_000_001,
         prev_hash: [0u8; 32],
         state_root: [0u8; 32],
@@ -236,15 +241,10 @@ fn test_round_robin_violation_rejected() {
     };
     consensus.sign_block(&mut block).unwrap();
 
-    // pk1 signed block 1, but round-robin expects pk2 (and grace allows pk1 = slot 0)
-    // Since pk1 is the slot-0 signer, it IS in the grace window for slot 1
-    // So this should actually pass (grace window covers one slot back)
-    // Let's verify the grace window behavior
     let result = consensus.validate_block(&block);
-    // Slot 1 expected: pk2. Grace (slot 0) expected: pk1. pk1 is in grace → should pass
     assert!(
         result.is_ok(),
-        "Grace window should allow slot-0 signer at slot-1: {:?}",
+        "Grace window should allow the previous slot's signer: {:?}",
         result.err()
     );
 }
@@ -259,12 +259,16 @@ fn test_round_robin_clear_violation_rejected() {
     consensus.add_authorized_signer(pk2);
     consensus.add_authorized_signer(pk3);
 
-    // Block at index 2 should be pk3 (slot 2), grace allows pk2 (slot 1)
-    // pk1 (slot 0) is too far out — should be rejected
+    // The schedule is the signers sorted by key bytes. Choose a block whose expected signer is
+    // two slots after pk1, so pk1 is neither the expected signer nor the 1-slot grace signer.
+    let mut order = [pk1, pk2, pk3];
+    order.sort_by_key(|pk| pk.to_bytes());
+    let pk1_slot = order.iter().position(|pk| pk.to_bytes() == pk1.to_bytes()).unwrap() as u64;
+    let index = 3 + (pk1_slot + 2) % 3;
     let mut meta = std::collections::BTreeMap::new();
     meta.insert("signer".to_string(), hex::encode(pk1.to_bytes()));
     let mut block = Block {
-        index: 2,
+        index,
         timestamp: 1_700_000_002,
         prev_hash: [0u8; 32],
         state_root: [0u8; 32],
@@ -282,8 +286,32 @@ fn test_round_robin_clear_violation_rejected() {
     let result = consensus.validate_block(&block);
     assert!(
         result.is_err(),
-        "pk1 signing slot-2 block (expected pk3, grace pk2) should be rejected"
+        "pk1 signing a block two slots after its own should be rejected"
     );
     let err = format!("{}", result.unwrap_err());
     assert!(err.contains("Round-robin"), "Error should mention Round-robin: {}", err);
+}
+
+/// Two validators that each list themselves as the primary must still agree on who proposes
+/// each block; otherwise both skip a slot (no progress) or both sign it (fork).
+#[test]
+fn test_round_robin_schedule_is_the_same_on_every_node() {
+    let (_, pk_a) = make_signing_key();
+    let (_, pk_b) = make_signing_key();
+    let (_, pk_c) = make_signing_key();
+
+    let node_a = PoAConsensus::new(pk_a, 1000).with_round_robin(true);
+    node_a.add_authorized_signer(pk_b);
+    node_a.add_authorized_signer(pk_c);
+    let node_b = PoAConsensus::new(pk_b, 1000).with_round_robin(true);
+    node_b.add_authorized_signer(pk_c);
+    node_b.add_authorized_signer(pk_a);
+
+    for index in 0..9u64 {
+        assert_eq!(
+            node_a.expected_signer_for_index(index).to_bytes(),
+            node_b.expected_signer_for_index(index).to_bytes(),
+            "nodes disagree on the proposer of block {index}"
+        );
+    }
 }
