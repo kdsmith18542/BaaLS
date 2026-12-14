@@ -22,9 +22,8 @@ use serde::{Deserialize, Serialize};
 // When compiling to WASM: use extern "C" imports from the BaaLS runtime.
 // When compiling natively (tests): use no-op stubs so the linker is satisfied.
 
-// Newer Rust no longer lets the wasm linker leave unknown symbols undefined,
-// so name the import module explicitly. The BaaLS runtime links these host
-// functions under "env" (see src/contracts.rs).
+// The runtime registers these under the "env" module (src/contracts.rs `func_wrap("env", ...)`).
+// Naming it here keeps them as imports: newer rustc no longer links wasm32 with undefined symbols.
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 extern "C" {
@@ -209,9 +208,8 @@ fn storage_read(key: &[u8]) -> Option<Vec<u8>> {
 #[derive(Debug, Clone)]
 enum JsonVal {
     Null,
-    // Parsed so `true`/`false` are accepted, but no caller reads the value yet.
-    #[allow(dead_code)]
-    Bool(bool),
+    // Booleans must parse so documents containing them are accepted; no caller reads the value yet.
+    Bool(#[allow(dead_code)] bool),
     Int(u64),
     Str(String),
     Array(Vec<JsonVal>),

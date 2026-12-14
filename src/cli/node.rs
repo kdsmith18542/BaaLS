@@ -29,10 +29,10 @@ pub enum NodeCommands {
         config: Option<PathBuf>,
         #[arg(short, long, default_value = "./data")]
         data_dir: PathBuf,
-        /// API listen port. Precedence: explicit --port flag > BAALS_PORT env
-        /// > config file `node.port` > default 18080. Omit the flag to honor
-        /// the env/file chain; passing it always wins. (Health endpoint port
-        /// is separate: BAALS_HEALTH_PORT env / `node.health_port`, 18080.)
+        /// API listen port. Precedence, highest first: explicit --port flag, BAALS_PORT env,
+        /// config file `node.port`, default 18080. Omit the flag to honor the env/file chain;
+        /// passing it always wins. (Health endpoint port is separate: BAALS_HEALTH_PORT env /
+        /// `node.health_port`, 18080.)
         #[arg(short, long)]
         port: Option<u16>,
         #[arg(long, default_value_t = false)]
@@ -2401,7 +2401,10 @@ pub fn handle_node(
             }
 
             let health_bind = format!("127.0.0.1:{}", cfg.node.health_port);
-            let api_bind = format!("0.0.0.0:{}", port);
+            // BAALS_API_HOST lets an operator behind a reverse proxy keep the API on loopback.
+            // Default stays 0.0.0.0 so existing deployments behave the same.
+            let api_host = api_bind_host(std::env::var("BAALS_API_HOST").ok())?;
+            let api_bind = std::net::SocketAddr::new(api_host, port).to_string();
             if cfg.network.tls_enabled {
                 if cfg.node.health_port == port {
                     return Err(
@@ -2662,5 +2665,38 @@ fn handle_config(action: ConfigCommands, json: bool) -> Result<String, Box<dyn s
                 serde_json::json!({"status": "ok", "key": key, "value": value}),
             ))
         }
+    }
+}
+
+/// Resolve the API bind host from `BAALS_API_HOST`: unset or empty means `0.0.0.0`; anything
+/// else must be an IP address, so a typo fails at startup instead of binding somewhere else.
+fn api_bind_host(value: Option<String>) -> Result<std::net::IpAddr, String> {
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(std::net::IpAddr::from([0, 0, 0, 0])),
+        Some(v) => {
+            v.parse().map_err(|_| format!("BAALS_API_HOST must be an IP address, got {v:?}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod api_bind_host_tests {
+    use super::api_bind_host;
+
+    #[test]
+    fn defaults_to_all_interfaces() {
+        assert_eq!(api_bind_host(None).unwrap().to_string(), "0.0.0.0");
+        assert_eq!(api_bind_host(Some(" ".into())).unwrap().to_string(), "0.0.0.0");
+    }
+
+    #[test]
+    fn accepts_loopback() {
+        assert_eq!(api_bind_host(Some("127.0.0.1".into())).unwrap().to_string(), "127.0.0.1");
+        assert_eq!(api_bind_host(Some("::1".into())).unwrap().to_string(), "::1");
+    }
+
+    #[test]
+    fn rejects_hostnames() {
+        assert!(api_bind_host(Some("localhost".into())).is_err());
     }
 }

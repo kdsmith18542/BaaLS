@@ -871,8 +871,8 @@ mod tests {
         assert_eq!(cfg.consensus.chain_id, 42);
         assert_eq!(cfg.consensus.min_gas_price, 7);
         assert_eq!(cfg.consensus.quorum_threshold, 2);
-        assert_eq!(cfg.consensus.round_robin, true);
-        assert_eq!(cfg.consensus.produce_empty_blocks, true);
+        assert!(cfg.consensus.round_robin);
+        assert!(cfg.consensus.produce_empty_blocks);
     }
 
     #[test]

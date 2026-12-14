@@ -51,6 +51,7 @@ fn submit_zk_dormancy_selector() -> [u8; 4] {
 /// Dormancy window of a claim in seconds, from its block range and chain.
 fn claim_dormancy_seconds(proof: &DormancyProof) -> u64 {
     let blocks = proof.current_block.saturating_sub(proof.dormant_since_block);
+    // Bitcoin targets 600 s blocks; Dogecoin and every other chain use 60 s.
     let chain = proof.chain_id.to_lowercase();
     let block_time = if chain.contains("bitcoin") || chain.contains("btc") { 600 } else { 60 };
     blocks.saturating_mul(block_time)
@@ -166,7 +167,7 @@ fn encode_submit_legacy_claim(
     att_len_slot[24..].copy_from_slice(&(att_sig_bytes.len() as u64).to_be_bytes());
 
     // 14. data of baalsAttestation (padded to 32-byte boundary)
-    let padded_att_len = (att_sig_bytes.len() + 31) / 32 * 32;
+    let padded_att_len = att_sig_bytes.len().div_ceil(32) * 32;
     let mut att_padded = vec![0u8; padded_att_len];
     att_padded[..att_sig_bytes.len()].copy_from_slice(&att_sig_bytes);
 
@@ -191,6 +192,7 @@ fn encode_submit_legacy_claim(
 }
 
 /// ABI-encode a call to submitZkDormancyClaim.
+#[allow(clippy::too_many_arguments)] // one argument per ABI field
 fn encode_submit_zk_dormancy(
     groth16_proof: &[u8],
     public_inputs: &[u8],
@@ -278,10 +280,11 @@ fn encode_submit_zk_dormancy(
     let static_head_len: u64 = 17 * 32;
 
     let groth16_offset = static_head_len;
-    let public_inputs_offset = groth16_offset + 32 + ((groth16_proof.len() as u64 + 31) / 32 * 32);
+    let public_inputs_offset =
+        groth16_offset + 32 + ((groth16_proof.len() as u64).div_ceil(32) * 32);
     let wallet_address_bytes = wallet_address.as_bytes();
     let wallet_address_offset =
-        public_inputs_offset + 32 + ((public_inputs.len() as u64 + 31) / 32 * 32);
+        public_inputs_offset + 32 + ((public_inputs.len() as u64).div_ceil(32) * 32);
 
     let mut groth16_offset_slot = [0u8; 32];
     groth16_offset_slot[24..].copy_from_slice(&groth16_offset.to_be_bytes());
@@ -293,19 +296,19 @@ fn encode_submit_zk_dormancy(
     // Tails
     let mut groth16_len_slot = [0u8; 32];
     groth16_len_slot[24..].copy_from_slice(&(groth16_proof.len() as u64).to_be_bytes());
-    let groth16_padded_len = (groth16_proof.len() + 31) / 32 * 32;
+    let groth16_padded_len = groth16_proof.len().div_ceil(32) * 32;
     let mut groth16_padded = vec![0u8; groth16_padded_len];
     groth16_padded[..groth16_proof.len()].copy_from_slice(groth16_proof);
 
     let mut pi_len_slot = [0u8; 32];
     pi_len_slot[24..].copy_from_slice(&(public_inputs.len() as u64).to_be_bytes());
-    let pi_padded_len = (public_inputs.len() + 31) / 32 * 32;
+    let pi_padded_len = public_inputs.len().div_ceil(32) * 32;
     let mut pi_padded = vec![0u8; pi_padded_len];
     pi_padded[..public_inputs.len()].copy_from_slice(public_inputs);
 
     let mut wallet_addr_len_slot = [0u8; 32];
     wallet_addr_len_slot[24..].copy_from_slice(&(wallet_address_bytes.len() as u64).to_be_bytes());
-    let wallet_addr_padded_len = (wallet_address_bytes.len() + 31) / 32 * 32;
+    let wallet_addr_padded_len = wallet_address_bytes.len().div_ceil(32) * 32;
     let mut wallet_addr_padded = vec![0u8; wallet_addr_padded_len];
     wallet_addr_padded[..wallet_address_bytes.len()].copy_from_slice(wallet_address_bytes);
 
@@ -520,7 +523,7 @@ fn check_tx_success(rpc_url: &str, tx_hash: &str) -> Option<bool> {
 fn evm_address(sk: &K256SigningKey) -> String {
     let vk = sk.verifying_key();
     // Uncompressed public key: 0x04 ++ x ++ y (65 bytes); hash without the 04 prefix
-    let point = vk.to_encoded_point(false);
+    let point = vk.to_sec1_point(false);
     let pubkey_bytes = &point.as_bytes()[1..]; // strip 0x04 prefix
     let hash = keccak256(pubkey_bytes);
     format!("0x{}", hex::encode(&hash[12..]))

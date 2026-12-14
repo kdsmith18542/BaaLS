@@ -1,6 +1,6 @@
-/// Phase K — Oracle Integration Tests
-///
-/// Test dormancy proof submission, attestation signing, storage, and retrieval.
+//! Phase K — Oracle Integration Tests
+//!
+//! Test dormancy proof submission, attestation signing, storage, and retrieval.
 
 #[cfg(test)]
 mod phase_k_oracle_tests {
@@ -333,8 +333,7 @@ mod phase_k_oracle_tests {
         use baals::storage::SledStorage;
         use baals::sync::NoopSync;
         use baals::types::{
-            Account, Address, ContractId, PublicKey, Transaction, TransactionPayload,
-            TransactionSignature,
+            Account, Address, PublicKey, Transaction, TransactionPayload, TransactionSignature,
         };
         use std::fs;
         use std::time::SystemTime;

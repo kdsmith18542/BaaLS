@@ -292,8 +292,8 @@ pub fn sign_attestation(
         h.update(b"attestation:");
         h.update(proof.chain_id.as_bytes());
         h.update(proof.address.as_bytes());
-        h.update(&attested_at_block.to_be_bytes());
-        h.update(&baals_block_hash);
+        h.update(attested_at_block.to_be_bytes());
+        h.update(baals_block_hash);
         format!("0x{}", hex::encode(h.finalize()))
     };
 
@@ -305,7 +305,7 @@ pub fn sign_attestation(
         if let Some(evm) = &proof.evm_wallet {
             h.update(evm.as_bytes());
         }
-        h.update(&proof.claim_type.to_be_bytes());
+        h.update(proof.claim_type.to_be_bytes());
         if let Some(tx) = &proof.source_tx_hash {
             h.update(tx.as_bytes());
         }
@@ -319,8 +319,8 @@ pub fn sign_attestation(
         h.update(b"proof:");
         h.update(proof.chain_id.as_bytes());
         h.update(proof.address.as_bytes());
-        h.update(&proof.dormant_since_block.to_be_bytes());
-        h.update(&proof.current_block.to_be_bytes());
+        h.update(proof.dormant_since_block.to_be_bytes());
+        h.update(proof.current_block.to_be_bytes());
         format!("0x{}", hex::encode(h.finalize()))
     };
 

@@ -10,7 +10,9 @@ use baals::{
 };
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Process-wide default for any rustls config built without an explicit provider; the P2P
+    // layer passes aws-lc-rs explicitly (sync::tls_provider).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     let log_level = if cli.verbose { "debug" } else { "info" };
     let config = Config::load(None).unwrap_or_default();
