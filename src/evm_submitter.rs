@@ -612,6 +612,217 @@ pub fn encode_submit_zk_dormancy_v2(
     Ok(out)
 }
 
+/// Claim fields decoded from the 416-byte v2 public-values blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedV2PublicValues {
+    pub chain_id: String,
+    pub wallet: String,
+    pub dormant_since: u64,
+    pub current: u64,
+    pub threshold: u64,
+    pub recipient: String,
+    pub tip_hash: [u8; 32],
+    pub activity_root: [u8; 32],
+    pub last_activity: u64,
+    pub first_seen: u64,
+}
+
+fn read_u64_word(word: &[u8], name: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    if word.len() != 32 || word[..24].iter().any(|b| *b != 0) {
+        return Err(format!("{name} is not a canonical uint64 word").into());
+    }
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&word[24..]);
+    Ok(u64::from_be_bytes(out))
+}
+
+/// Decode the ABI blob the v2 guest commits:
+/// `abi.encode(bytes32 chainId, string wallet, uint64 dormant, uint64 current, uint64 threshold,
+/// address recipient, bytes32 tipHash, bytes32 activityRoot, uint64 lastActivity, uint64 firstSeen)`.
+/// The submitter uses this to build `ZkClaimV2` without trusting a second copy of the fields.
+pub fn decode_v2_public_values(
+    public_values: &[u8],
+) -> Result<DecodedV2PublicValues, Box<dyn std::error::Error>> {
+    // 10 head words + string length word + at least one padded wallet word.
+    if public_values.len() < 352 || !public_values.len().is_multiple_of(32) {
+        return Err(format!(
+            "v2 public values must be 32-byte aligned and >= 352 bytes, got {}",
+            public_values.len()
+        )
+        .into());
+    }
+    let word = |i: usize| &public_values[i * 32..(i + 1) * 32];
+
+    let offset = read_u64_word(word(1), "wallet offset")?;
+    if offset != 320 {
+        return Err(format!("wallet offset must be 320, got {offset}").into());
+    }
+
+    let chain_raw = word(0);
+    let chain_len = chain_raw.iter().position(|b| *b == 0).unwrap_or(32);
+    if chain_raw[chain_len..].iter().any(|b| *b != 0) {
+        return Err("chain id has non-zero bytes after the terminator".into());
+    }
+    let chain_id = std::str::from_utf8(&chain_raw[..chain_len])?.to_string();
+    if chain_id.is_empty() {
+        return Err("chain id is empty".into());
+    }
+
+    let dormant_since = read_u64_word(word(2), "dormantSince")?;
+    let current = read_u64_word(word(3), "current")?;
+    let threshold = read_u64_word(word(4), "threshold")?;
+    if current < dormant_since || current - dormant_since < threshold || threshold == 0 {
+        return Err("invalid dormancy window in public values".into());
+    }
+
+    let recipient_word = word(5);
+    if recipient_word[..12].iter().any(|b| *b != 0) {
+        return Err("recipient word has non-zero high bytes".into());
+    }
+    if recipient_word[12..].iter().all(|b| *b == 0) {
+        return Err("recipient is the zero address".into());
+    }
+    let recipient = format!("0x{}", hex::encode(&recipient_word[12..]));
+
+    let mut tip_hash = [0u8; 32];
+    tip_hash.copy_from_slice(word(6));
+    let mut activity_root = [0u8; 32];
+    activity_root.copy_from_slice(word(7));
+    if tip_hash == [0u8; 32] || activity_root == [0u8; 32] {
+        return Err("tip hash and activity root must be non-zero".into());
+    }
+
+    let last_activity = read_u64_word(word(8), "lastActivity")?;
+    let first_seen = read_u64_word(word(9), "firstSeen")?;
+    if first_seen == 0 || first_seen > last_activity || last_activity > dormant_since {
+        return Err("invalid activity fields in public values".into());
+    }
+
+    let wallet_len = read_u64_word(word(10), "wallet length")? as usize;
+    if wallet_len == 0 || wallet_len > 128 {
+        return Err(format!("wallet length must be 1..=128, got {wallet_len}").into());
+    }
+    let padded = wallet_len.div_ceil(32) * 32;
+    let expected_len = 352 + padded;
+    if public_values.len() != expected_len {
+        return Err(format!(
+            "public values length {expected_len} expected, got {}",
+            public_values.len()
+        )
+        .into());
+    }
+    let wallet = std::str::from_utf8(&public_values[352..352 + wallet_len])?.to_string();
+    if public_values[352 + wallet_len..].iter().any(|b| *b != 0) {
+        return Err("wallet tail has non-zero padding".into());
+    }
+
+    Ok(DecodedV2PublicValues {
+        chain_id,
+        wallet,
+        dormant_since,
+        current,
+        threshold,
+        recipient,
+        tip_hash,
+        activity_root,
+        last_activity,
+        first_seen,
+    })
+}
+
+fn parse_hex32(value: &str, name: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    let bytes = hex::decode(value.trim_start_matches("0x"))?;
+    if bytes.len() != 32 {
+        return Err(format!("{name} must be 32 bytes, got {}", bytes.len()).into());
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    if out == [0u8; 32] {
+        return Err(format!("{name} must not be zero").into());
+    }
+    Ok(out)
+}
+
+/// Build `submitZkDormancyClaimV2` calldata from the proof's committed public values and the
+/// BaaLS-signed checkpoint. This is the single binding point: the decoded blob, the attestation
+/// fields, and the checkpoint must all agree before a transaction is signed.
+#[allow(clippy::too_many_arguments)]
+pub fn build_sp1_v2_calldata(
+    groth16_proof: &[u8],
+    public_inputs: &[u8],
+    proof: &crate::oracle::DormancyProof,
+    evm_wallet: &str,
+    checkpoint: &crate::checkpoint::ZkCheckpoint,
+    checkpoint_signature: &[u8],
+    reward_slot: [u8; 32],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let decoded = decode_v2_public_values(public_inputs)?;
+    let wallet = canonicalize_wallet(&proof.chain_id, &proof.address)?;
+
+    if decoded.chain_id != proof.chain_id {
+        return Err("public-values chain differs from the attestation".into());
+    }
+    if canonicalize_wallet(&proof.chain_id, &decoded.wallet)? != wallet {
+        return Err("public-values wallet differs from the attestation".into());
+    }
+    if decoded.dormant_since != proof.dormant_since_block
+        || decoded.current != proof.current_block
+        || decoded.threshold != proof.threshold_blocks
+    {
+        return Err("public-values window differs from the attestation".into());
+    }
+    if !decoded.recipient.eq_ignore_ascii_case(evm_wallet) {
+        return Err("public-values recipient differs from the EVM wallet".into());
+    }
+
+    if checkpoint.source_chain_id != proof.chain_id {
+        return Err("checkpoint chain differs from the attestation".into());
+    }
+    if checkpoint.tip_height != checkpoint.indexed_height {
+        return Err("checkpoint tipHeight must equal indexedHeight".into());
+    }
+    if checkpoint.indexed_height < decoded.current
+        || checkpoint.indexed_from_height > decoded.dormant_since
+    {
+        return Err("checkpoint does not cover the claimed window".into());
+    }
+    if parse_hex32(&checkpoint.tip_hash, "checkpoint tip hash")? != decoded.tip_hash {
+        return Err("checkpoint tip hash differs from the public values".into());
+    }
+    if parse_hex32(&checkpoint.activity_root, "checkpoint activity root")? != decoded.activity_root
+    {
+        return Err("checkpoint activity root differs from the public values".into());
+    }
+
+    let claim = ZkClaimV2Data {
+        chain_id: proof.chain_id.clone(),
+        wallet,
+        dormant_since: decoded.dormant_since,
+        current: decoded.current,
+        threshold: decoded.threshold,
+        recipient: decoded.recipient,
+        last_activity: decoded.last_activity,
+        first_seen: decoded.first_seen,
+    };
+    let checkpoint_data = ZkCheckpointData {
+        tip_height: checkpoint.tip_height,
+        tip_hash: decoded.tip_hash,
+        indexed_from_height: checkpoint.indexed_from_height,
+        indexed_height: checkpoint.indexed_height,
+        activity_root: decoded.activity_root,
+        checkpoint_time: checkpoint.checkpoint_time,
+        nonce: checkpoint.nonce,
+    };
+    encode_submit_zk_dormancy_v2(
+        groth16_proof,
+        public_inputs,
+        &claim,
+        &checkpoint_data,
+        checkpoint_signature,
+        reward_slot,
+    )
+}
+
 // ── RLP encoding ──────────────────────────────────────────────────────────────
 
 fn rlp_encode_bytes(data: &[u8]) -> Vec<u8> {
@@ -1896,7 +2107,10 @@ mod tests {
 
         let calldata = encode_submit_zk_dormancy_v2(
             &hex::decode("1234").unwrap(),
-            &hex::decode("abcdef").unwrap(),
+            &hex::decode(
+                vector["args"]["public_inputs"].as_str().unwrap().trim_start_matches("0x"),
+            )
+            .unwrap(),
             &vector_claim(),
             &vector_checkpoint(),
             &[0x33u8; 65],
@@ -1904,5 +2118,99 @@ mod tests {
         )
         .unwrap();
         assert_eq!(format!("0x{}", hex::encode(&calldata)), expected);
+    }
+    #[test]
+    fn decodes_the_canonical_v2_public_values() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../test/vectors/zk-v2-calldata.json")).unwrap();
+        let public_values = hex::decode(
+            vector["args"]["public_values"]
+                .as_str()
+                .expect("public_values vector")
+                .trim_start_matches("0x"),
+        )
+        .unwrap();
+        let decoded = decode_v2_public_values(&public_values).unwrap();
+        assert_eq!(decoded.chain_id, "bitcoin");
+        assert_eq!(decoded.wallet, "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        assert_eq!(decoded.dormant_since, 800_000);
+        assert_eq!(decoded.current, 800_010);
+        assert_eq!(decoded.threshold, 10);
+        assert_eq!(decoded.recipient.to_lowercase(), "0x99220419a29220ab0a2cde25bf2c9acbeddeeb1e");
+        assert_eq!(decoded.tip_hash, [0x11u8; 32]);
+        assert_eq!(decoded.activity_root, [0x22u8; 32]);
+        assert_eq!(decoded.last_activity, 790_000);
+        assert_eq!(decoded.first_seen, 1_000);
+
+        assert!(decode_v2_public_values(&public_values[..320]).is_err());
+        let mut truncated = public_values.clone();
+        truncated.truncate(public_values.len() - 32);
+        assert!(decode_v2_public_values(&truncated).is_err());
+        let mut bad = public_values.clone();
+        bad[320 + 31] = 1; // wallet length word
+        assert!(decode_v2_public_values(&bad).is_err());
+    }
+    #[test]
+    fn v2_builder_binds_public_values_and_checkpoint_to_the_ethers_vector() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../test/vectors/zk-v2-calldata.json")).unwrap();
+        let public_values =
+            hex::decode(vector["args"]["public_values"].as_str().unwrap().trim_start_matches("0x"))
+                .unwrap();
+        let proof = crate::oracle::DormancyProof {
+            version: "chrononode:dormancy:v2".into(),
+            chain_id: "bitcoin".into(),
+            address: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".into(),
+            dormant_since_block: 800_000,
+            current_block: 800_010,
+            threshold_blocks: 10,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: Some("0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E".into()),
+            claim_type: 8,
+            confidence_tier: 1,
+            source_tx_hash: None,
+            zk_proof: Some("0x1234".into()),
+            public_inputs: Some(format!("0x{}", hex::encode(&public_values))),
+        };
+        let checkpoint = crate::checkpoint::ZkCheckpoint {
+            source_chain_id: "bitcoin".into(),
+            tip_height: 800_010,
+            tip_hash: format!("0x{}", "11".repeat(32)),
+            indexed_from_height: 0,
+            indexed_height: 800_010,
+            activity_root: format!("0x{}", "22".repeat(32)),
+            checkpoint_time: 1_765_728_000,
+            nonce: 7,
+        };
+        let reward = vector["args"]["reward_wei"].as_str().unwrap().parse::<u128>().unwrap();
+        let mut reward_slot = [0u8; 32];
+        reward_slot[16..].copy_from_slice(&reward.to_be_bytes());
+
+        let calldata = build_sp1_v2_calldata(
+            &[0x12, 0x34],
+            &public_values,
+            &proof,
+            "0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E",
+            &checkpoint,
+            &[0x33u8; 65],
+            reward_slot,
+        )
+        .unwrap();
+        assert_eq!(format!("0x{}", hex::encode(&calldata)), vector["calldata"].as_str().unwrap());
+
+        // A checkpoint with a different root cannot be substituted.
+        let mut wrong = checkpoint.clone();
+        wrong.activity_root = format!("0x{}", "44".repeat(32));
+        assert!(build_sp1_v2_calldata(
+            &[0x12, 0x34],
+            &public_values,
+            &proof,
+            "0x99220419A29220ab0A2CDE25bF2C9ACBEddeEB1E",
+            &wrong,
+            &[0x33u8; 65],
+            reward_slot,
+        )
+        .is_err());
     }
 }
