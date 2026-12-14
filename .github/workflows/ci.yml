@@ -22,14 +22,23 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      # RocksDB 8.10 (librocksdb-sys) relies on transitive <cstdint> includes;
+      # newer GCC headers in the runner no longer provide them.
+      CXXFLAGS: "-include cstdint"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Unit tests
         run: cargo test --lib
       - name: Integration tests
         run: cargo test --test integration
+      - name: Build oracle-wasm fixture for the all-feature test
+        run: cargo build --release --target wasm32-unknown-unknown
+        working-directory: contracts/oracle-wasm
       - name: All-feature tests
         run: cargo test --all-features
       - name: Release mode tests

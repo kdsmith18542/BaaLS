@@ -205,10 +205,13 @@ pub struct StorageUpdateSet {
     pub deletes: Vec<Vec<u8>>,
 }
 
+/// One contract event: (topic, data).
+pub type ContractEvent = (Vec<u8>, Vec<u8>);
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ContractExecutionSideEffects {
     pub storage_updates: std::collections::HashMap<ContractId, StorageUpdateSet>,
-    pub events: std::collections::HashMap<ContractId, Vec<(Vec<u8>, Vec<u8>)>>,
+    pub events: std::collections::HashMap<ContractId, Vec<ContractEvent>>,
 }
 
 impl ContractExecutionSideEffects {

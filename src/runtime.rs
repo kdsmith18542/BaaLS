@@ -877,6 +877,9 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
         Ok(())
     }
 
+    // The mempool guard is released with an explicit `drop(mempool)` before the first `.await`
+    // (quorum collection); clippy's lint does not follow explicit drops.
+    #[allow(clippy::await_holding_lock)]
     async fn produce_block_sync(&self) -> Result<Block, RuntimeError> {
         debug!("[PRODUCE_BLOCK] Starting block production");
 
@@ -907,14 +910,15 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
         );
 
         let next_index = prev_block.index.saturating_add(1);
-        if mempool.is_empty() && self.produce_empty_blocks {
-            if !self.is_local_round_robin_proposer_for_index(next_index) {
-                debug!(
+        if mempool.is_empty()
+            && self.produce_empty_blocks
+            && !self.is_local_round_robin_proposer_for_index(next_index)
+        {
+            debug!(
                     "[HEARTBEAT] Skipping empty block #{}: local validator is not the scheduled round-robin proposer",
                     next_index
                 );
-                return Err(ConsensusError::NoPendingTransactions.into());
-            }
+            return Err(ConsensusError::NoPendingTransactions.into());
         }
 
         debug!("[PRODUCE_BLOCK] Collecting transactions from mempool (priority-ordered)");

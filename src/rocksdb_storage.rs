@@ -6,9 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rocksdb::{
-    ColumnFamily, ColumnFamilyDescriptor, DBWithThreadMode, MultiThreaded, Options, WriteBatch,
-};
+use rocksdb::{ColumnFamilyDescriptor, DBWithThreadMode, MultiThreaded, Options, WriteBatch};
 
 use crate::storage::{
     BackupManifest, BackupType, ContractEvents, KVList, Storage, StorageBatch, StorageError,
@@ -79,18 +77,6 @@ fn height_key(h: u64) -> [u8; 8] {
 fn state_node_key(level: u16, path: &[u8; 32]) -> Vec<u8> {
     let mut k = level.to_be_bytes().to_vec();
     k.extend_from_slice(path);
-    k
-}
-
-fn addr_tx_key(addr: &PublicKey, tx_hash: &[u8; 32]) -> Vec<u8> {
-    let mut k = addr.to_bytes().to_vec();
-    k.extend_from_slice(tx_hash);
-    k
-}
-
-fn contract_tx_key(cid: &ContractId, tx_hash: &[u8; 32]) -> Vec<u8> {
-    let mut k = cid.to_bytes().to_vec();
-    k.extend_from_slice(tx_hash);
     k
 }
 

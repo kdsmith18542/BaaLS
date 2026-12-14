@@ -1021,10 +1021,7 @@ impl<S: Storage> BaaLSContractEngine<S> {
                         _ => return -1,
                     };
 
-                    let available_gas = match caller.get_fuel() {
-                        Ok(v) => v,
-                        Err(_) => 0,
-                    };
+                    let available_gas = caller.get_fuel().unwrap_or_default();
 
                     let engine_ref = unsafe { &*(engine_ptr as *const BaaLSContractEngine<S>) };
                     let subcall = engine_ref.execute_wasm_contract(
@@ -1176,21 +1173,15 @@ impl<S: Storage> BaaLSContractEngine<S> {
         let parser = wasmparser::Parser::new(0);
         for payload in parser.parse_all(wasm_bytes) {
             let payload = payload.map_err(|e| e.to_string())?;
-            match payload {
-                wasmparser::Payload::CodeSectionEntry(body) => {
-                    let reader = body.get_operators_reader().map_err(|e| e.to_string())?;
-                    for op in reader {
-                        let op = op.map_err(|e| e.to_string())?;
-                        let name = format!("{:?}", op);
-                        if name.contains("F32") || name.contains("F64") {
-                            return Err(format!(
-                                "Non-deterministic float opcode {:?} detected",
-                                op
-                            ));
-                        }
+            if let wasmparser::Payload::CodeSectionEntry(body) = payload {
+                let reader = body.get_operators_reader().map_err(|e| e.to_string())?;
+                for op in reader {
+                    let op = op.map_err(|e| e.to_string())?;
+                    let name = format!("{:?}", op);
+                    if name.contains("F32") || name.contains("F64") {
+                        return Err(format!("Non-deterministic float opcode {:?} detected", op));
                     }
                 }
-                _ => {}
             }
         }
         Ok(())

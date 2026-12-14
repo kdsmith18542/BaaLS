@@ -22,7 +22,10 @@ use serde::{Deserialize, Serialize};
 // When compiling to WASM: use extern "C" imports from the BaaLS runtime.
 // When compiling natively (tests): use no-op stubs so the linker is satisfied.
 
+// The runtime registers these under the "env" module (src/contracts.rs `func_wrap("env", ...)`).
+// Naming it here keeps them as imports: newer rustc no longer links wasm32 with undefined symbols.
 #[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
 extern "C" {
     fn baals_storage_write(
         key_ptr: i32,
@@ -205,7 +208,8 @@ fn storage_read(key: &[u8]) -> Option<Vec<u8>> {
 #[derive(Debug, Clone)]
 enum JsonVal {
     Null,
-    Bool(bool),
+    // Booleans must parse so documents containing them are accepted; no caller reads the value yet.
+    Bool(#[allow(dead_code)] bool),
     Int(u64),
     Str(String),
     Array(Vec<JsonVal>),

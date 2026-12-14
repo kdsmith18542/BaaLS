@@ -107,10 +107,20 @@ impl PoAConsensus {
     /// under round-robin scheduling. All signers (primary + authorized) are
     /// included in the rotation.
     pub fn expected_signer_for_index(&self, block_index: u64) -> PublicKey {
-        let signers = self.authorized_signers.read().unwrap();
-        let all: Vec<&PublicKey> =
-            std::iter::once(&self.authorized_signer_key).chain(signers.iter()).collect();
-        *all[(block_index as usize) % all.len()]
+        let signers = self.authorized_signers.read().unwrap().clone();
+        let order = Self::round_robin_order(&self.authorized_signer_key, &signers);
+        order[(block_index as usize) % order.len()]
+    }
+
+    /// The round-robin proposer order: every authorized signer, sorted by public-key bytes and
+    /// deduplicated. It must not depend on which node computes it — each node's own key is its
+    /// `authorized_signer_key`, so a "self first" order would differ on every validator.
+    fn round_robin_order(primary: &PublicKey, signers: &[PublicKey]) -> Vec<PublicKey> {
+        let mut order: Vec<PublicKey> =
+            std::iter::once(*primary).chain(signers.iter().copied()).collect();
+        order.sort_by_key(|pk| pk.to_bytes());
+        order.dedup_by_key(|pk| pk.to_bytes());
+        order
     }
 
     pub fn with_signing_key(mut self, signing_key: SigningKey) -> Self {
@@ -201,10 +211,8 @@ impl PoAConsensus {
 
         // Round-robin check — with a 1-block grace window for liveness
         if self.round_robin && !signers_snapshot.is_empty() {
-            let all_rr: Vec<&PublicKey> = std::iter::once(&self.authorized_signer_key)
-                .chain(signers_snapshot.iter())
-                .collect();
-            let expected = *all_rr[(block.index as usize) % all_rr.len()];
+            let all_rr = Self::round_robin_order(&self.authorized_signer_key, &signers_snapshot);
+            let expected = all_rr[(block.index as usize) % all_rr.len()];
             let expected_hex = hex::encode(expected.to_bytes());
             let prev_idx = block.index.saturating_sub(1) as usize % all_rr.len();
             let prev_hex = hex::encode(all_rr[prev_idx].to_bytes());

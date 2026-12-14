@@ -798,9 +798,7 @@ fn test_contract_storage_root_tracks_contract_kv_state() {
     let contract_account = all_accounts
         .into_iter()
         .find_map(|(_pk, account)| match account {
-            Account::Contract { code_hash: _, storage_root_hash, nonce: _, .. } => {
-                Some(storage_root_hash)
-            }
+            Account::Contract { code_hash: _, storage_root_hash, .. } => Some(storage_root_hash),
             Account::Wallet { .. } => None,
         })
         .expect("contract account should exist after deploy");
@@ -1738,11 +1736,12 @@ fn test_p2p_quorum_signature_collection() {
     let consensus_b =
         PoAConsensus::new(pk_b, 5000).with_signing_key(sk_b.clone()).with_quorum_threshold(2);
 
-    consensus_a.add_authorized_signer(pk_b);
-    consensus_b.add_authorized_signer(pk_a);
-
     let mut rt_a = Runtime::new(storage_a, consensus_a, ce_a, sync_a).unwrap();
     let mut rt_b = Runtime::new(storage_b, consensus_b, ce_b, sync_b).unwrap();
+    // Register the peer through the runtime so it is persisted: the sync layer's quorum
+    // handler reads the authorized-signer set from storage, as a production node does.
+    rt_a.add_authorized_signer(pk_b).unwrap();
+    rt_b.add_authorized_signer(pk_a).unwrap();
     rt_a.consensus_quorum_threshold = 2;
     rt_b.consensus_quorum_threshold = 2;
 
@@ -3376,11 +3375,12 @@ fn test_empty_block_production_with_quorum_round_robin_peers() {
         .with_quorum_threshold(2)
         .with_round_robin(true);
 
-    consensus_a.add_authorized_signer(pk_b);
-    consensus_b.add_authorized_signer(pk_a);
-
     let mut rt_a = Runtime::new(storage_a, consensus_a, ce_a, sync_a).unwrap();
     let mut rt_b = Runtime::new(storage_b, consensus_b, ce_b, sync_b).unwrap();
+    // Register the peer through the runtime so it is persisted: the sync layer's quorum
+    // handler reads the authorized-signer set from storage, as a production node does.
+    rt_a.add_authorized_signer(pk_b).unwrap();
+    rt_b.add_authorized_signer(pk_a).unwrap();
 
     rt_a.auto_block_interval_ms = 200;
     rt_b.auto_block_interval_ms = 200;

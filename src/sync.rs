@@ -416,7 +416,7 @@ impl TlsConfig {
         }
 
         // Build server config
-        let server_config = tokio_rustls::rustls::ServerConfig::builder()
+        let server_config = tls_server_builder()
             .with_no_client_auth()
             .with_single_cert(cert_chain.clone(), keys[0].clone_key())
             .map_err(|e| {
@@ -449,7 +449,7 @@ impl TlsConfig {
             }
         }
 
-        let client_config = tokio_rustls::rustls::ClientConfig::builder()
+        let client_config = tls_client_builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(CertificatePinner::new(Arc::clone(
                 &cert_pins,
@@ -478,7 +478,7 @@ impl TlsConfig {
         let cert_der = cert.der().clone();
         let key_der = key_pair.serialize_der();
 
-        let server_config = tokio_rustls::rustls::ServerConfig::builder()
+        let server_config = tls_server_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert_der],
@@ -489,7 +489,7 @@ impl TlsConfig {
             .map_err(|e| SyncError::NetworkError(format!("Server TLS config: {}", e)))?;
 
         let cert_pins = Arc::new(RwLock::new(HashSet::new()));
-        let client_config = tokio_rustls::rustls::ClientConfig::builder()
+        let client_config = tls_client_builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(CertificatePinner::new(Arc::clone(
                 &cert_pins,
@@ -554,11 +554,10 @@ impl rustls::client::danger::ServerCertVerifier for CertificatePinner {
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
         let leaf_hash = Sha256::digest(end_entity.as_ref()).to_vec();
-        if pins.contains(&leaf_hash) {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
-        } else if intermediates
-            .iter()
-            .any(|cert| pins.contains(&Sha256::digest(cert.as_ref()).to_vec()))
+        if pins.contains(&leaf_hash)
+            || intermediates
+                .iter()
+                .any(|cert| pins.contains(&Sha256::digest(cert.as_ref()).to_vec()))
         {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
@@ -747,7 +746,7 @@ impl CustomSync {
                 let my_sig = {
                     let sig_key_guard = self.signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&remote_challenge).to_vec()
+                    sig_key.sign(&remote_challenge).to_bytes().to_vec()
                 };
                 Self::send_message(
                     &mut stream,
@@ -980,7 +979,7 @@ impl CustomSync {
                         let sig_key_guard = signing_key.lock().await;
                         sig_key_guard
                             .as_ref()
-                            .map(|sk| sk.sign(&challenge).to_vec())
+                            .map(|sk| sk.sign(&challenge).to_bytes().to_vec())
                             .unwrap_or_default()
                     };
                     let _ = Self::send_message(
@@ -1004,7 +1003,7 @@ impl CustomSync {
                 let signature = {
                     let sig_key_guard = signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&challenge).to_vec()
+                    sig_key.sign(&challenge).to_bytes().to_vec()
                 };
 
                 Self::send_message(
@@ -1711,7 +1710,7 @@ impl CustomSync {
                 let my_sig = {
                     let sig_key_guard = self.signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&remote_challenge).to_vec()
+                    sig_key.sign(&remote_challenge).to_bytes().to_vec()
                 };
 
                 Self::send_message(stream, NetworkMessage::HandshakeVerify { signature: my_sig })
@@ -1855,8 +1854,9 @@ impl CustomSync {
                             peer.address,
                             height
                         );
-                        if let Ok(_) =
-                            Self::send_message(stream, NetworkMessage::GetSnapshot { height }).await
+                        if Self::send_message(stream, NetworkMessage::GetSnapshot { height })
+                            .await
+                            .is_ok()
                         {
                             match self.receive_sync_message(stream, Duration::from_secs(30)).await {
                                 Ok(NetworkMessage::SnapshotResponse {
@@ -2730,7 +2730,7 @@ impl CustomSync {
 
         if let Some(tls) = &self.tls_config {
             let client_config = if self.tls_insecure {
-                tokio_rustls::rustls::ClientConfig::builder()
+                tls_client_builder()
                     .dangerous()
                     .with_custom_certificate_verifier(Arc::new(CertificatePinner::new(Arc::new(
                         RwLock::new(HashSet::new()),
@@ -2991,4 +2991,29 @@ impl SyncLayer for SyncWrapper {
             SyncWrapper::Custom(c) => c.requeue_received_blocks(blocks),
         }
     }
+}
+
+/// The TLS crypto provider for every P2P config. aws-lc-rs is rustls's default; it also offers
+/// the hybrid post-quantum `X25519MLKEM768` key exchange while still negotiating classic X25519
+/// with older peers. `CertificatePinner` uses the same provider.
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+fn tls_server_builder() -> tokio_rustls::rustls::ConfigBuilder<
+    tokio_rustls::rustls::ServerConfig,
+    tokio_rustls::rustls::WantsVerifier,
+> {
+    tokio_rustls::rustls::ServerConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS 1.2/1.3 versions")
+}
+
+fn tls_client_builder() -> tokio_rustls::rustls::ConfigBuilder<
+    tokio_rustls::rustls::ClientConfig,
+    tokio_rustls::rustls::WantsVerifier,
+> {
+    tokio_rustls::rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS 1.2/1.3 versions")
 }

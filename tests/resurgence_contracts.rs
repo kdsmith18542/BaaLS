@@ -47,6 +47,9 @@ fn make_runtime(
     let mut runtime =
         Runtime::with_mempool_limit(storage.clone(), consensus, contract_engine, sync_layer, 1000)
             .unwrap();
+    // Integration tests submit many transactions back-to-back; the production 10 tx/s
+    // per-sender limiter is covered by the dedicated runtime unit tests.
+    runtime.configure_mempool_sender_limits(1000, 1000);
     runtime.produce_empty_blocks = true;
     runtime.start().unwrap();
     (runtime, consensus_signing_key, test_key)
