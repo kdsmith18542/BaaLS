@@ -1442,14 +1442,18 @@ impl EVMSubmitter {
             .checkpoint_signature
             .as_deref()
             .ok_or("v2 zk attestation is missing checkpoint_signature")?;
-        let checkpoint_signature = hex::decode(signature_hex.trim_start_matches("0x"))?;
-        if checkpoint_signature.len() != 65 {
-            return Err(format!(
-                "checkpoint signature must be 65 bytes, got {}",
-                checkpoint_signature.len()
-            )
-            .into());
+        let sig_hex = signature_hex.trim().trim_start_matches("0x").trim_start_matches("0X");
+        if sig_hex.is_empty()
+            || sig_hex.len() % 2 != 0
+            || sig_hex.len() > 8192
+            || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(
+                "checkpoint signature must be non-empty hex up to 4096 bytes (65-byte EOA or EIP-1271 blob)"
+                    .into(),
+            );
         }
+        let checkpoint_signature = hex::decode(sig_hex)?;
         let reward_slot = read_zk_reward(
             &self.config.evm_rpc,
             &self.config.legacy_claim_registry,
@@ -2239,6 +2243,14 @@ mod tests {
         });
         proof.checkpoint_signature = Some(format!("0x{}", "33".repeat(65)));
         assert!(proof.validate_zk_v2().is_ok());
+        // EIP-1271 Safe blobs are multi-signature and longer than 65 bytes.
+        proof.checkpoint_signature = Some(format!("0x{}", "33".repeat(130)));
+        assert!(proof.validate_zk_v2().is_ok());
+        proof.checkpoint_signature = Some("0x333".to_string());
+        assert!(proof.validate_zk_v2().is_err());
+        proof.checkpoint_signature = Some("0x".to_string());
+        assert!(proof.validate_zk_v2().is_err());
+        proof.checkpoint_signature = Some(format!("0x{}", "33".repeat(65)));
 
         proof.checkpoint.as_mut().unwrap().indexed_height = 800_005;
         proof.checkpoint.as_mut().unwrap().tip_height = 800_005;

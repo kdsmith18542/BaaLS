@@ -149,6 +149,155 @@ pub fn sign_checkpoint(
     Ok(out)
 }
 
+/// EIP-712 digest owners sign for a Safe EIP-1271 message wrapping a checkpoint digest.
+///
+/// Safe's `CompatibilityFallbackHandler.isValidSignature(bytes32,bytes)` wraps the 32-byte
+/// checkpoint digest as `SafeMessage(bytes message)` under Safe's domain
+/// `EIP712Domain(uint256 chainId,address verifyingContract)`, so owners sign this hash rather
+/// than the raw checkpoint digest.
+pub fn safe_message_hash(
+    chain_id: u64,
+    safe_address: &[u8; 20],
+    checkpoint_digest: &[u8; 32],
+) -> [u8; 32] {
+    let domain_typehash = keccak256(b"EIP712Domain(uint256 chainId,address verifyingContract)");
+    let mut domain_enc = Vec::with_capacity(3 * 32);
+    domain_enc.extend_from_slice(&domain_typehash);
+    domain_enc.extend_from_slice(&u256_word(chain_id));
+    domain_enc.extend_from_slice(&address_word(safe_address));
+    let domain_separator = keccak256(&domain_enc);
+
+    let message_typehash = keccak256(b"SafeMessage(bytes message)");
+    let mut struct_enc = Vec::with_capacity(2 * 32);
+    struct_enc.extend_from_slice(&message_typehash);
+    struct_enc.extend_from_slice(&keccak256(checkpoint_digest));
+    let struct_hash = keccak256(&struct_enc);
+
+    let mut digest_input = Vec::with_capacity(66);
+    digest_input.extend_from_slice(&[0x19, 0x01]);
+    digest_input.extend_from_slice(&domain_separator);
+    digest_input.extend_from_slice(&struct_hash);
+    keccak256(&digest_input)
+}
+
+/// Parsed Safe checkpoint signer configuration: the Safe address plus at least two sorted
+/// owner signing keys. Owner keys must never include the EVM submitter key.
+#[derive(Clone)]
+pub struct SafeCheckpointSigner {
+    pub address: [u8; 20],
+    pub owner_keys: Vec<SigningKey>,
+}
+
+impl SafeCheckpointSigner {
+    pub fn address_hex(&self) -> String {
+        format!("0x{}", hex::encode(self.address))
+    }
+}
+
+/// Lowercase 0x-prefixed EVM address for a signing key.
+pub fn key_address(signing_key: &SigningKey) -> [u8; 20] {
+    let key = *signing_key.verifying_key();
+    let point = key.to_sec1_point(false);
+    let bytes = point.as_bytes();
+    let hash = keccak256(&bytes[1..]);
+    let mut address = [0u8; 20];
+    address.copy_from_slice(&hash[12..]);
+    address
+}
+
+/// Parse a 20-byte hex address (checksum-agnostic, optional `0x` prefix).
+pub fn parse_address_hex(value: &str) -> Result<[u8; 20], Box<dyn std::error::Error>> {
+    let clean = value.trim().trim_start_matches("0x").trim_start_matches("0X");
+    if clean.len() != 40 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("safe address must be 20-byte hex, got {}", value.trim()).into());
+    }
+    let mut out = [0u8; 20];
+    hex::decode_to_slice(clean, &mut out)?;
+    Ok(out)
+}
+
+/// Parse comma/whitespace-separated owner private keys, reject duplicates and the submitter key,
+/// require at least two keys, and sort them by owner address ascending (Safe's signature order).
+pub fn parse_safe_owner_keys(
+    raw: &str,
+    submitter_key: Option<&str>,
+) -> Result<Vec<SigningKey>, Box<dyn std::error::Error>> {
+    let submitter_clean = submitter_key
+        .map(|s| s.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase());
+    let mut parsed: Vec<([u8; 20], SigningKey)> = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        if part.is_empty() {
+            continue;
+        }
+        let key_hex = part.trim().trim_start_matches("0x").trim_start_matches("0X");
+        if key_hex.len() != 64 || !key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("each Safe checkpoint owner key must be 32-byte hex".into());
+        }
+        if let Some(sub) = &submitter_clean {
+            if key_hex.eq_ignore_ascii_case(sub) {
+                return Err(
+                    "Safe checkpoint owner key must differ from the EVM submitter key".into()
+                );
+            }
+        }
+        let key_bytes = hex::decode(key_hex)?;
+        let signing_key = SigningKey::from_slice(&key_bytes)?;
+        let address = key_address(&signing_key);
+        if parsed.iter().any(|(existing, _)| *existing == address) {
+            return Err("duplicate Safe checkpoint owner key".into());
+        }
+        parsed.push((address, signing_key));
+    }
+    if parsed.len() < 2 {
+        return Err("Safe checkpoint signing requires at least two owner keys".into());
+    }
+    parsed.sort_by_key(|(a, _)| *a);
+    Ok(parsed.into_iter().map(|(_, key)| key).collect())
+}
+
+/// Build a Safe EIP-1271 signature blob: ECDSA signatures over the Safe message hash, sorted by
+/// owner address ascending and concatenated as 65-byte `r || s || v` entries. Safe's
+/// `checkNSignatures` evaluates the first `threshold` entries in strict ascending owner order.
+pub fn sign_checkpoint_safe(
+    signer: &SafeCheckpointSigner,
+    chain_id: u64,
+    checkpoint_digest: &[u8; 32],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let message_hash = safe_message_hash(chain_id, &signer.address, checkpoint_digest);
+    let mut out = Vec::with_capacity(signer.owner_keys.len() * 65);
+    for key in &signer.owner_keys {
+        let sig = sign_checkpoint(key, &message_hash)?;
+        out.extend_from_slice(&sig);
+    }
+    Ok(out)
+}
+
+/// Load the optional Safe checkpoint signer configuration from the environment.
+/// `BAALS_CHECKPOINT_SAFE_ADDRESS` + `BAALS_CHECKPOINT_SAFE_OWNER_KEYS` are mutually exclusive
+/// with the single-EOA `BAALS_CHECKPOINT_PRIVATE_KEY` mode.
+pub fn checkpoint_safe_signer_from_env(
+) -> Result<Option<SafeCheckpointSigner>, Box<dyn std::error::Error>> {
+    let address_raw = match std::env::var(CHECKPOINT_SAFE_ADDRESS_ENV) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return Ok(None),
+    };
+    if std::env::var(CHECKPOINT_PRIVATE_KEY_ENV).ok().map(|v| !v.trim().is_empty()).unwrap_or(false)
+    {
+        return Err(
+            "BAALS_CHECKPOINT_SAFE_ADDRESS cannot be combined with BAALS_CHECKPOINT_PRIVATE_KEY"
+                .into(),
+        );
+    }
+    let keys_raw = std::env::var(CHECKPOINT_SAFE_OWNER_KEYS_ENV)
+        .map_err(|_| format!("{CHECKPOINT_SAFE_OWNER_KEYS_ENV} is not set"))?;
+    let submitter = std::env::var("BAALS_EVM_PRIVATE_KEY").ok();
+    let owner_keys = parse_safe_owner_keys(&keys_raw, submitter.as_deref())?;
+    Ok(Some(SafeCheckpointSigner {
+        address: parse_address_hex(&address_raw)?,
+        owner_keys,
+    }))
+}
+
 /// Recover the checkpoint signer address from a 65-byte signature.
 pub fn recover_checkpoint_signer(
     digest: &[u8; 32],
@@ -176,16 +325,21 @@ pub fn recover_checkpoint_signer(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredCheckpoint {
     pub checkpoint: ZkCheckpoint,
-    /// 65-byte `r || s || v` signature hex (`0x`-prefixed).
+    /// Signature hex (`0x`-prefixed): 65-byte `r || s || v` for an EOA signer, or a Safe
+    /// EIP-1271 blob (concatenated owner signatures) when the checkpoint signer is a contract.
     pub signature: String,
     /// Signer EVM address (checksum-agnostic lowercase hex, `0x`-prefixed).
     pub signer: String,
-    /// EIP-712 digest that was signed.
+    /// EIP-712 checkpoint digest that was signed (before any SafeMessage wrapper).
     pub digest: String,
 }
 
 /// Env var holding the checkpoint signer key. Must be separate from the claim submitter key.
 pub const CHECKPOINT_PRIVATE_KEY_ENV: &str = "BAALS_CHECKPOINT_PRIVATE_KEY";
+/// Env var holding a contract (Safe) checkpoint signer address; EIP-1271 mode.
+pub const CHECKPOINT_SAFE_ADDRESS_ENV: &str = "BAALS_CHECKPOINT_SAFE_ADDRESS";
+/// Env var holding comma/whitespace-separated Safe owner private keys (at least two).
+pub const CHECKPOINT_SAFE_OWNER_KEYS_ENV: &str = "BAALS_CHECKPOINT_SAFE_OWNER_KEYS";
 /// Env var holding the V2 verifier address used as the EIP-712 verifying contract.
 pub const CHECKPOINT_VERIFIER_ENV: &str = "BAALS_CHECKPOINT_VERIFIER";
 /// Env var holding the hub chain id (defaults to Arbitrum Sepolia 421614).
@@ -210,10 +364,7 @@ pub fn checkpoint_signing_key_from_env() -> Result<SigningKey, Box<dyn std::erro
 
 /// Lowercase `0x`-prefixed EVM address for a signing key.
 pub fn signer_address(signing_key: &SigningKey) -> String {
-    let key = *signing_key.verifying_key();
-    let point = key.to_sec1_point(false);
-    let bytes = point.as_bytes();
-    format!("0x{}", hex::encode(&keccak256(&bytes[1..])[12..]))
+    format!("0x{}", hex::encode(key_address(signing_key)))
 }
 
 /// Domain from the environment: hub chain id and the deployed V2 verifier address.
@@ -331,5 +482,59 @@ mod tests {
             String::from_utf8(latest_checkpoint_storage_key("bitcoin")).unwrap(),
             "oracle:checkpoint:latest:bitcoin"
         );
+    }
+
+    #[test]
+    fn safe_message_hash_matches_safe_fallback_handler_vector() {
+        let safe = parse_address_hex("0x953d9Bbb499b1c63e8582c54fdF43286fB96D216").unwrap();
+        let digest = [0xabu8; 32];
+        let hash = safe_message_hash(421_614, &safe, &digest);
+        assert_eq!(
+            hex::encode(hash),
+            "53a9c9a1dd831b104d0e798e68d32d348abde541097c9e5a42a574668e1e1c1f"
+        );
+    }
+
+    #[test]
+    fn safe_signatures_are_sorted_by_owner_and_recover() {
+        let k1 = format!("0x{}", "11".repeat(32));
+        let k2 = format!("0x{}", "22".repeat(32));
+        let k3 = format!("0x{}", "33".repeat(32));
+        let keys = parse_safe_owner_keys(&format!("{k1}, {k2} {k3}"), None).unwrap();
+        assert_eq!(keys.len(), 3);
+        let addresses: Vec<[u8; 20]> = keys.iter().map(key_address).collect();
+        assert!(
+            addresses.windows(2).all(|w| w[0] < w[1]),
+            "owner keys must be sorted by address"
+        );
+
+        let safe = SafeCheckpointSigner {
+            address: parse_address_hex("0x953d9Bbb499b1c63e8582c54fdF43286fB96D216").unwrap(),
+            owner_keys: keys,
+        };
+        let digest = [0xcd; 32];
+        let blob = sign_checkpoint_safe(&safe, 421_614, &digest).unwrap();
+        assert_eq!(blob.len(), 3 * 65);
+        let safe_hash = safe_message_hash(421_614, &safe.address, &digest);
+        for (i, addr) in addresses.iter().enumerate() {
+            let sig = &blob[i * 65..(i + 1) * 65];
+            let recovered = recover_checkpoint_signer(&safe_hash, sig).unwrap();
+            assert_eq!(&recovered, addr);
+        }
+    }
+
+    #[test]
+    fn safe_owner_key_parser_rejects_submitter_duplicates_and_short_lists() {
+        let k1 = format!("0x{}", "11".repeat(32));
+        let k2 = format!("0x{}", "22".repeat(32));
+        assert!(parse_safe_owner_keys(&k1, None).is_err());
+        assert!(parse_safe_owner_keys(&format!("{k1},{k1}"), None).is_err());
+        assert!(parse_safe_owner_keys(&format!("{k1},{k2}"), Some(&k1)).is_err());
+        assert!(parse_safe_owner_keys(
+            &format!("{k1},{k2}"),
+            Some(&format!("0x{}", "33".repeat(32)))
+        )
+        .is_ok());
+        assert!(parse_address_hex("0x1234").is_err());
     }
 }

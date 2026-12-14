@@ -72,7 +72,8 @@ pub struct DormancyProof {
     /// BaaLS-signed v2 activity checkpoint (only present for v2 proofs)
     #[serde(default)]
     pub checkpoint: Option<crate::checkpoint::ZkCheckpoint>,
-    /// 65-byte EIP-712 checkpoint signature (`0x`-prefixed hex), only for v2
+    /// EIP-712 checkpoint signature (`0x`-prefixed hex): 65-byte EOA signature or a
+    /// variable-length EIP-1271 contract/Safe blob, only for v2
     #[serde(default)]
     pub checkpoint_signature: Option<String>,
     /// Canonical sourceAddressHash for v2 proof JSON consumers
@@ -220,9 +221,17 @@ impl DormancyProof {
             .checkpoint_signature
             .as_deref()
             .ok_or("v2 zk proof is missing checkpoint_signature")?
-            .trim_start_matches("0x");
-        if sig_hex.len() != 130 || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("checkpoint_signature must be a 65-byte hex string".into());
+            .trim_start_matches("0x")
+            .trim_start_matches("0X");
+        if sig_hex.is_empty()
+            || sig_hex.len() % 2 != 0
+            || sig_hex.len() > 8192
+            || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(
+                "checkpoint_signature must be non-empty hex up to 4096 bytes (65-byte EOA or EIP-1271 blob)"
+                    .into(),
+            );
         }
         Ok(())
     }

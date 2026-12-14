@@ -1743,9 +1743,11 @@ gas_used_per_block {}\n",
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 use crate::checkpoint::{
                                     checkpoint_digest, checkpoint_domain_from_env,
+                                    checkpoint_safe_signer_from_env,
                                     checkpoint_signing_key_from_env, checkpoint_storage_key,
-                                    latest_checkpoint_storage_key, sign_checkpoint, signer_address,
-                                    StoredCheckpoint, ZkCheckpoint,
+                                    latest_checkpoint_storage_key, sign_checkpoint,
+                                    sign_checkpoint_safe, signer_address, StoredCheckpoint,
+                                    ZkCheckpoint,
                                 };
                                 use crate::oracle::oracle_namespace_id;
                                 use crate::ContractId;
@@ -1789,12 +1791,21 @@ gas_used_per_block {}\n",
 
                                 let domain = checkpoint_domain_from_env()?;
                                 let digest = checkpoint_digest(&domain, &checkpoint)?;
-                                let signing_key = checkpoint_signing_key_from_env()?;
-                                let signature = sign_checkpoint(&signing_key, &digest)?;
+                                let (signature_bytes, signer_hex) =
+                                    if let Some(safe) = checkpoint_safe_signer_from_env()? {
+                                        (
+                                            sign_checkpoint_safe(&safe, domain.chain_id, &digest)?,
+                                            safe.address_hex(),
+                                        )
+                                    } else {
+                                        let signing_key = checkpoint_signing_key_from_env()?;
+                                        let signature = sign_checkpoint(&signing_key, &digest)?;
+                                        (signature.to_vec(), signer_address(&signing_key))
+                                    };
                                 let stored = StoredCheckpoint {
                                     checkpoint: checkpoint.clone(),
-                                    signature: format!("0x{}", hex::encode(signature)),
-                                    signer: signer_address(&signing_key),
+                                    signature: format!("0x{}", hex::encode(signature_bytes)),
+                                    signer: signer_hex,
                                     digest: format!("0x{}", hex::encode(digest)),
                                 };
 
