@@ -21,7 +21,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sled = "0.34"
 redb = "2.0"
-ed25519-dalek = { version = "2.2", features = ["serde"] }
+ed25519-dalek = { version = "3.0", features = ["serde"] }
 sha2 = "0.10"
 blake3 = "1.5"
 hex = "0.4"
@@ -42,7 +42,7 @@ log = "0.4"
 sysinfo = "0.33"
 toml = "0.8"
 env_logger = "0.10"
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+tiny_http = { package = "tiny_http_dh", version = "0.12.4", features = ["ssl-rustls"] }
 ureq = { version = "2.12", features = ["json"] }
 rustls = { version = "0.23", features = ["ring"] }
 tokio-rustls = "0.26"
@@ -56,9 +56,9 @@ argon2 = "0.5.3"
 base64 = "0.22"
 hmac = "0.12"
 tempfile = "3.8"
-lru = "0.12"
+lru = "0.18"
 libc = "0.2"
-k256 = { version = "0.13", features = ["ecdsa"] }
+k256 = { version = "0.14", features = ["ecdsa"] }
 tiny-keccak = { version = "2", features = ["keccak"] }
 
 [dev-dependencies]

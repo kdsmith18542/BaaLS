@@ -537,7 +537,7 @@ fn check_tx_success(rpc_url: &str, tx_hash: &str) -> Option<bool> {
 fn evm_address(sk: &K256SigningKey) -> String {
     let vk = sk.verifying_key();
     // Uncompressed public key: 0x04 ++ x ++ y (65 bytes); hash without the 04 prefix
-    let point = vk.to_encoded_point(false);
+    let point = vk.to_sec1_point(false);
     let pubkey_bytes = &point.as_bytes()[1..]; // strip 0x04 prefix
     let hash = keccak256(pubkey_bytes);
     format!("0x{}", hex::encode(&hash[12..]))

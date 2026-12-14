@@ -746,7 +746,7 @@ impl CustomSync {
                 let my_sig = {
                     let sig_key_guard = self.signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&remote_challenge).to_vec()
+                    sig_key.sign(&remote_challenge).to_bytes().to_vec()
                 };
                 Self::send_message(
                     &mut stream,
@@ -979,7 +979,7 @@ impl CustomSync {
                         let sig_key_guard = signing_key.lock().await;
                         sig_key_guard
                             .as_ref()
-                            .map(|sk| sk.sign(&challenge).to_vec())
+                            .map(|sk| sk.sign(&challenge).to_bytes().to_vec())
                             .unwrap_or_default()
                     };
                     let _ = Self::send_message(
@@ -1003,7 +1003,7 @@ impl CustomSync {
                 let signature = {
                     let sig_key_guard = signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&challenge).to_vec()
+                    sig_key.sign(&challenge).to_bytes().to_vec()
                 };
 
                 Self::send_message(
@@ -1710,7 +1710,7 @@ impl CustomSync {
                 let my_sig = {
                     let sig_key_guard = self.signing_key.lock().await;
                     let sig_key = sig_key_guard.as_ref().ok_or(SyncError::AuthenticationFailed)?;
-                    sig_key.sign(&remote_challenge).to_vec()
+                    sig_key.sign(&remote_challenge).to_bytes().to_vec()
                 };
 
                 Self::send_message(stream, NetworkMessage::HandshakeVerify { signature: my_sig })
