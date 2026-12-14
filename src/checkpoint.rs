@@ -172,6 +172,78 @@ pub fn recover_checkpoint_signer(
     Ok(address)
 }
 
+/// Persisted checkpoint feed entry returned by `POST /api/v1/oracle/checkpoint`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredCheckpoint {
+    pub checkpoint: ZkCheckpoint,
+    /// 65-byte `r || s || v` signature hex (`0x`-prefixed).
+    pub signature: String,
+    /// Signer EVM address (checksum-agnostic lowercase hex, `0x`-prefixed).
+    pub signer: String,
+    /// EIP-712 digest that was signed.
+    pub digest: String,
+}
+
+/// Env var holding the checkpoint signer key. Must be separate from the claim submitter key.
+pub const CHECKPOINT_PRIVATE_KEY_ENV: &str = "BAALS_CHECKPOINT_PRIVATE_KEY";
+/// Env var holding the V2 verifier address used as the EIP-712 verifying contract.
+pub const CHECKPOINT_VERIFIER_ENV: &str = "BAALS_CHECKPOINT_VERIFIER";
+/// Env var holding the hub chain id (defaults to Arbitrum Sepolia 421614).
+pub const CHECKPOINT_CHAIN_ID_ENV: &str = "BAALS_CHECKPOINT_CHAIN_ID";
+
+/// Load the checkpoint signing key from the environment. Rejects the EVM submitter key.
+pub fn checkpoint_signing_key_from_env() -> Result<SigningKey, Box<dyn std::error::Error>> {
+    let key_hex = std::env::var(CHECKPOINT_PRIVATE_KEY_ENV)
+        .map_err(|_| format!("{CHECKPOINT_PRIVATE_KEY_ENV} is not set"))?;
+    let key_bytes = hex::decode(key_hex.trim().trim_start_matches("0x"))?;
+    if key_bytes.len() != 32 {
+        return Err(format!("checkpoint key must be 32 bytes, got {}", key_bytes.len()).into());
+    }
+    if let Ok(submitter) = std::env::var("BAALS_EVM_PRIVATE_KEY") {
+        let submitter = submitter.trim().trim_start_matches("0x");
+        if submitter.eq_ignore_ascii_case(key_hex.trim().trim_start_matches("0x")) {
+            return Err("checkpoint key must differ from the EVM submitter key".into());
+        }
+    }
+    Ok(SigningKey::from_slice(&key_bytes)?)
+}
+
+/// Lowercase `0x`-prefixed EVM address for a signing key.
+pub fn signer_address(signing_key: &SigningKey) -> String {
+    let key = *signing_key.verifying_key();
+    let point = key.to_sec1_point(false);
+    let bytes = point.as_bytes();
+    format!("0x{}", hex::encode(&keccak256(&bytes[1..])[12..]))
+}
+
+/// Domain from the environment: hub chain id and the deployed V2 verifier address.
+pub fn checkpoint_domain_from_env() -> Result<CheckpointDomain, Box<dyn std::error::Error>> {
+    let chain_id = std::env::var(CHECKPOINT_CHAIN_ID_ENV)
+        .ok()
+        .map(|s| s.parse::<u64>())
+        .transpose()?
+        .unwrap_or(421_614);
+    let verifier = std::env::var(CHECKPOINT_VERIFIER_ENV)
+        .map_err(|_| format!("{CHECKPOINT_VERIFIER_ENV} is not set"))?;
+    let bytes = hex::decode(verifier.trim().trim_start_matches("0x"))?;
+    if bytes.len() != 20 {
+        return Err(format!("checkpoint verifier must be 20 bytes, got {}", bytes.len()).into());
+    }
+    let mut verifying_contract = [0u8; 20];
+    verifying_contract.copy_from_slice(&bytes);
+    Ok(CheckpointDomain { chain_id, verifying_contract })
+}
+
+/// Storage key for a checkpoint entry inside the oracle namespace.
+pub fn checkpoint_storage_key(chain_id: &str, nonce: u64) -> Vec<u8> {
+    format!("oracle:checkpoint:{chain_id}:{nonce}").into_bytes()
+}
+
+/// Storage key for the latest checkpoint of a chain.
+pub fn latest_checkpoint_storage_key(chain_id: &str) -> Vec<u8> {
+    format!("oracle:checkpoint:latest:{chain_id}").into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +309,27 @@ mod tests {
         let mut checkpoint = vector_checkpoint();
         checkpoint.source_chain_id = "x".repeat(33);
         assert!(checkpoint_digest(&vector_domain(), &checkpoint).is_err());
+    }
+    #[test]
+    fn checkpoint_key_must_differ_from_the_submitter_key() {
+        std::env::set_var(CHECKPOINT_PRIVATE_KEY_ENV, format!("0x{}", "11".repeat(32)));
+        std::env::set_var("BAALS_EVM_PRIVATE_KEY", format!("0x{}", "11".repeat(32)));
+        assert!(checkpoint_signing_key_from_env().is_err());
+        std::env::set_var("BAALS_EVM_PRIVATE_KEY", format!("0x{}", "22".repeat(32)));
+        assert!(checkpoint_signing_key_from_env().is_ok());
+        std::env::remove_var(CHECKPOINT_PRIVATE_KEY_ENV);
+        std::env::remove_var("BAALS_EVM_PRIVATE_KEY");
+    }
+
+    #[test]
+    fn storage_keys_are_chain_and_nonce_scoped() {
+        assert_eq!(
+            String::from_utf8(checkpoint_storage_key("bitcoin", 7)).unwrap(),
+            "oracle:checkpoint:bitcoin:7"
+        );
+        assert_eq!(
+            String::from_utf8(latest_checkpoint_storage_key("bitcoin")).unwrap(),
+            "oracle:checkpoint:latest:bitcoin"
+        );
     }
 }

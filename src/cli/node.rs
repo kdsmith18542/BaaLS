@@ -657,6 +657,8 @@ fn spawn_health_server(
                         && matches!(request_url_str, "/auth/token" | "/api/v1/auth/token");
                     let is_oracle_endpoint = request.method() == &Method::Post
                         && request_url_str == "/api/v1/oracle/attest";
+                    let is_checkpoint_endpoint = request.method() == &Method::Post
+                        && request_url_str == "/api/v1/oracle/checkpoint";
                     let is_mutating_endpoint = request.method() == &Method::Post
                         && matches!(
                             request_url_str,
@@ -674,7 +676,8 @@ fn spawn_health_server(
                     if (is_mutating_endpoint
                         || is_auth_token_endpoint
                         || is_admin_endpoint
-                        || is_oracle_endpoint)
+                        || is_oracle_endpoint
+                        || is_checkpoint_endpoint)
                         && !is_loopback
                     {
                         respond_json(
@@ -1727,6 +1730,102 @@ gas_used_per_block {}\n",
                                 request,
                                 400,
                                 serde_json::json!({"error": "Invalid hex public key"}).to_string(),
+                            ),
+                        }
+                    } else if is_checkpoint_endpoint {
+                        // POST /api/v1/oracle/checkpoint
+                        // ChronoNode submits tip/coverage/root; BaaLS assigns the timestamp and
+                        // monotonic nonce, signs the EIP-712 checkpoint with the separate
+                        // checkpoint key, persists the feed, and returns the signature.
+                        let mut body = String::new();
+                        let _ = request.as_reader().read_to_string(&mut body);
+                        let response_json =
+                            (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+                                use crate::checkpoint::{
+                                    checkpoint_digest, checkpoint_domain_from_env,
+                                    checkpoint_signing_key_from_env, checkpoint_storage_key,
+                                    latest_checkpoint_storage_key, sign_checkpoint, signer_address,
+                                    StoredCheckpoint, ZkCheckpoint,
+                                };
+                                use crate::oracle::oracle_namespace_id;
+                                use crate::ContractId;
+
+                                let mut checkpoint: ZkCheckpoint = serde_json::from_str(&body)
+                                    .map_err(|e| format!("invalid checkpoint JSON: {}", e))?;
+                                if checkpoint.source_chain_id.is_empty() {
+                                    return Err("missing source_chain_id".into());
+                                }
+                                if checkpoint.source_chain_id.len() > 32 {
+                                    return Err("source_chain_id is longer than 32 bytes".into());
+                                }
+                                if checkpoint.tip_height != checkpoint.indexed_height {
+                                    return Err(
+                                        "tip_height must equal indexed_height in v2.0".into()
+                                    );
+                                }
+                                if checkpoint.indexed_from_height > checkpoint.indexed_height {
+                                    return Err(
+                                        "indexed_from_height is after indexed_height".into()
+                                    );
+                                }
+                                // Validates the 32-byte tip/root hex and non-zero values.
+                                checkpoint.checkpoint_time = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+
+                                let ns_id = ContractId::from_bytes(&oracle_namespace_id());
+                                let latest_key =
+                                    latest_checkpoint_storage_key(&checkpoint.source_chain_id);
+                                let latest_nonce = runtime
+                                    .storage()
+                                    .contract_storage_read(&ns_id, &latest_key)?
+                                    .and_then(|raw| {
+                                        serde_json::from_slice::<StoredCheckpoint>(&raw).ok()
+                                    })
+                                    .map(|stored| stored.checkpoint.nonce)
+                                    .unwrap_or(0);
+                                checkpoint.nonce = latest_nonce.saturating_add(1);
+
+                                let domain = checkpoint_domain_from_env()?;
+                                let digest = checkpoint_digest(&domain, &checkpoint)?;
+                                let signing_key = checkpoint_signing_key_from_env()?;
+                                let signature = sign_checkpoint(&signing_key, &digest)?;
+                                let stored = StoredCheckpoint {
+                                    checkpoint: checkpoint.clone(),
+                                    signature: format!("0x{}", hex::encode(signature)),
+                                    signer: signer_address(&signing_key),
+                                    digest: format!("0x{}", hex::encode(digest)),
+                                };
+
+                                let value = serde_json::to_vec(&stored)?;
+                                runtime.storage().contract_storage_write(
+                                    &ns_id,
+                                    &checkpoint_storage_key(
+                                        &checkpoint.source_chain_id,
+                                        checkpoint.nonce,
+                                    ),
+                                    &value,
+                                )?;
+                                runtime.storage().contract_storage_write(
+                                    &ns_id,
+                                    &latest_key,
+                                    &value,
+                                )?;
+
+                                Ok(serde_json::json!({
+                                    "checkpoint": stored.checkpoint,
+                                    "signature": stored.signature,
+                                    "signer": stored.signer,
+                                    "digest": stored.digest,
+                                }))
+                            })();
+                        match response_json {
+                            Ok(value) => respond_json(request, 200, value.to_string()),
+                            Err(e) => respond_json(
+                                request,
+                                400,
+                                serde_json::json!({"error": e.to_string()}).to_string(),
                             ),
                         }
                     } else if is_oracle_endpoint {
