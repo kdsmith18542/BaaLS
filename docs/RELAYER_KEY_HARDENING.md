@@ -79,6 +79,10 @@ digest and binding signature match the proof, and (if configured) the ML-DSA-65
 co-signature verifies. Attestations stored before this change have no binding
 signature and are refused; re-attest them.
 
+The same check runs on all three claim paths: `submitLegacyClaim`, zk v1 and the
+checkpoint-anchored zk v2 path. On the zk paths the spend limits are charged with the
+`zkRewardPerClaim` value read from the registry, the amount it will actually mint.
+
 ### 4. Off-chain spend limits
 
 Each worker keeps a ledger of what its key has signed for, and refuses to sign past:
@@ -151,6 +155,19 @@ evm_private_key_env = "BAALS_RELAY_EVM_PRIVATE_KEY"
 plus the two `limits` sections above.
 
 ## Contract changes still needed (Resurgence, not in this repo)
+
+> **Mainnet (Option A, 2026-12-14, governance adoption pending):** Resurgence's
+> `docs/attestation-signoff-resolution.md` keeps the attested oracle and relay paths
+> disabled on mainnet. zk v2 claims, checked on chain against an SP1 proof and a 2-of-3
+> Safe checkpoint, are the only public path, and the BaaLS submitter is a gas-paying relayer
+> with no `DORMANCY_ORACLE_ROLE` or `RELAY_MINTER_ROLE`. Under that plan, items 1-7 below
+> apply to the testnet canary only (where the attested path is still enabled), and the
+> separate oracle and relay keys of section 5 are not needed on mainnet: there is no
+> role to split. The checks in this file still matter on mainnet as a filter on what the
+> relayer pays gas for, and on the testnet canary as the main guard. Note that the mainnet
+> trust roots (SP1 Groth16 over BN254 and the secp256k1 Safe signers) are not
+> post-quantum safe either.
+
 
 1. Confirm `0x2016…A447` holds no role on any hub, and give the two roles to separate
    keys instead of the single replacement `0x01DD…B6Bc`.
