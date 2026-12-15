@@ -2136,8 +2136,16 @@ mod tests {
             claim_type,
             confidence_tier: 1,
             source_tx_hash: None,
+            proof_type: String::new(),
             zk_proof: None,
+            zk_proof_bincode: None,
             public_inputs: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         }
     }
 
