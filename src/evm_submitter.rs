@@ -2064,7 +2064,7 @@ mod tests {
     fn test_relay_mint_gas_limit_covers_distributor_checks() {
         // The live RewardDistributor mintForRelay estimate is ~228k gas; keep headroom for
         // cold storage/role checks so the relay watcher does not submit out-of-gas txs.
-        assert!(MINT_FOR_RELAY_GAS_LIMIT >= 350_000);
+        const { assert!(MINT_FOR_RELAY_GAS_LIMIT >= 350_000) };
     }
 
     #[test]
