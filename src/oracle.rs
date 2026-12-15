@@ -67,12 +67,37 @@ pub struct DormancyProof {
     pub confidence_tier: u8,
     /// Source transaction hash for transfer/burn claims
     pub source_tx_hash: Option<String>,
+    /// Proof type tag from ChronoNode ("ed25519", "sp1_groth16", "sp1_groth16_v2")
+    #[serde(default)]
+    pub proof_type: String,
     /// SP1 zkVM Groth16 proof bytes (hex-encoded)
     #[serde(default)]
     pub zk_proof: Option<String>,
+    /// Optional bincode SP1 proof struct for off-chain verification
+    #[serde(default)]
+    pub zk_proof_bincode: Option<String>,
     /// SP1 public inputs (hex-encoded)
     #[serde(default)]
     pub public_inputs: Option<String>,
+    /// zk proof version: 0/1 = legacy v1, 2 = checkpoint-anchored v2
+    #[serde(default)]
+    pub zk_proof_version: u8,
+    /// BaaLS-signed v2 activity checkpoint (only present for v2 proofs)
+    #[serde(default)]
+    pub checkpoint: Option<crate::checkpoint::ZkCheckpoint>,
+    /// EIP-712 checkpoint signature (`0x`-prefixed hex): 65-byte EOA signature or a
+    /// variable-length EIP-1271 contract/Safe blob, only for v2
+    #[serde(default)]
+    pub checkpoint_signature: Option<String>,
+    /// Canonical sourceAddressHash for v2 proof JSON consumers
+    #[serde(default)]
+    pub source_address_hash: Option<String>,
+    /// Canonical proofHashV2 for v2 proof JSON consumers
+    #[serde(default)]
+    pub proof_hash_v2: Option<String>,
+    /// 256 SMT siblings (leaf-to-root) for v2 proof JSON consumers
+    #[serde(default)]
+    pub activity_proof: Option<Vec<String>>,
 }
 
 fn default_attestation_status() -> String {
@@ -257,6 +282,65 @@ impl DormancyProof {
     pub fn meets_dormancy_threshold(&self) -> bool {
         self.current_block >= self.dormant_since_block
             && self.current_block.saturating_sub(self.dormant_since_block) >= self.threshold_blocks
+    }
+
+    /// Structural validation for checkpoint-anchored v2 zk attestations before BaaLS stores
+    /// and counter-signs them. The V2 verifier re-checks everything cryptographically on-chain.
+    pub fn validate_zk_v2(&self) -> Result<(), String> {
+        if self.claim_type != 8 || self.zk_proof_version != 2 {
+            return Ok(());
+        }
+        if self.zk_proof.is_none() || self.public_inputs.is_none() {
+            return Err("v2 zk proof is missing zk_proof or public_inputs".into());
+        }
+        let checkpoint = self.checkpoint.as_ref().ok_or("v2 zk proof is missing its checkpoint")?;
+        if checkpoint.source_chain_id != self.chain_id {
+            return Err("checkpoint chain differs from the proof chain".into());
+        }
+        if checkpoint.tip_height != checkpoint.indexed_height {
+            return Err("checkpoint tip_height must equal indexed_height".into());
+        }
+        if checkpoint.indexed_height < self.current_block {
+            return Err("checkpoint does not cover current_block".into());
+        }
+        if checkpoint.indexed_from_height > self.dormant_since_block {
+            return Err("checkpoint starts after dormant_since_block".into());
+        }
+        if checkpoint.checkpoint_time == 0 {
+            return Err("checkpoint_time is zero".into());
+        }
+        fn valid_hash(value: &str, name: &str) -> Result<(), String> {
+            let hex_part = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .ok_or_else(|| format!("{name} must be 0x-prefixed"))?;
+            if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("{name} must be 32-byte hex"));
+            }
+            if hex_part.bytes().all(|b| b == b'0') {
+                return Err(format!("{name} must not be zero"));
+            }
+            Ok(())
+        }
+        valid_hash(&checkpoint.tip_hash, "checkpoint tip_hash")?;
+        valid_hash(&checkpoint.activity_root, "checkpoint activity_root")?;
+        let sig_hex = self
+            .checkpoint_signature
+            .as_deref()
+            .ok_or("v2 zk proof is missing checkpoint_signature")?
+            .trim_start_matches("0x")
+            .trim_start_matches("0X");
+        if sig_hex.is_empty()
+            || sig_hex.len() % 2 != 0
+            || sig_hex.len() > 8192
+            || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(
+                "checkpoint_signature must be non-empty hex up to 4096 bytes (65-byte EOA or EIP-1271 blob)"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     /// Validates dormancy semantics before counter-signing or EVM submission.

@@ -36,6 +36,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         // Sign it
@@ -69,6 +78,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         assert!(proof.verify_chrononode_signature().is_err());
@@ -96,6 +114,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         let canonical_msg = proof.canonical_message();
@@ -197,6 +224,15 @@ mod phase_k_oracle_tests {
                 source_tx_hash: None,
                 zk_proof: None,
                 public_inputs: None,
+
+                proof_type: String::new(),
+                zk_proof_bincode: None,
+                zk_proof_version: 0,
+                checkpoint: None,
+                checkpoint_signature: None,
+                source_address_hash: None,
+                proof_hash_v2: None,
+                activity_proof: None,
             };
 
             let canonical_msg = proof.canonical_message();
@@ -230,6 +266,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         let canonical = proof.canonical_message();
@@ -259,6 +304,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         let proof2 = DormancyProof {
@@ -276,6 +330,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         let msg1 = proof1.canonical_message();
@@ -305,6 +368,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
 
         let canonical_msg = proof.canonical_message();
@@ -392,6 +464,15 @@ mod phase_k_oracle_tests {
             source_tx_hash: None,
             zk_proof: None,
             public_inputs: None,
+
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
         };
         let canonical_msg = proof.canonical_message();
         let chrononode_sig = chrononode_sk.sign(&canonical_msg);
