@@ -1516,6 +1516,10 @@ fn bridge_claim_requested_topic() -> [u8; 32] {
 
 /// Function signature of RewardDistributor.mintForRelay on the hub.
 const MINT_FOR_RELAY_SIGNATURE: &[u8] = b"mintForRelay(address,uint256,uint256,address,uint256)";
+/// Gas limit for the relay `mintForRelay` transaction. The hub distributor's role/limit/replay
+/// checks plus the mint cost ~228k gas on Arbitrum Sepolia, so the old 200k fixed limit
+/// reverted out-of-gas on every relay claim.
+const MINT_FOR_RELAY_GAS_LIMIT: u64 = 400_000;
 
 fn mint_for_relay_selector() -> [u8; 4] {
     let h = keccak256(MINT_FOR_RELAY_SIGNATURE);
@@ -1810,7 +1814,7 @@ impl RelayWatcher {
             &self.signing_key,
             evm_nonce,
             gas_price,
-            200_000,
+            MINT_FOR_RELAY_GAS_LIMIT,
             &self.oracle_cfg.reward_distributor,
             &calldata,
             self.oracle_cfg.evm_chain_id,
@@ -1862,6 +1866,13 @@ mod tests {
         let sel = submit_legacy_claim_selector();
         assert_ne!(sel, [0x12, 0x34, 0x56, 0x78], "selector must not be placeholder");
         assert_eq!(sel.len(), 4);
+    }
+
+    #[test]
+    fn test_relay_mint_gas_limit_covers_distributor_checks() {
+        // The live RewardDistributor mintForRelay estimate is ~228k gas; keep headroom for
+        // cold storage/role checks so the relay watcher does not submit out-of-gas txs.
+        assert!(MINT_FOR_RELAY_GAS_LIMIT >= 350_000);
     }
 
     #[test]
