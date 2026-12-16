@@ -134,7 +134,9 @@ Canonical API routes are under `/api/v1/*` with legacy aliases preserved.
 
 - Read-only endpoints (health, blocks, account queries, read-only contract call) do not require a bearer token.
 - Mutating endpoints require a short-lived JWT obtained from `POST /auth/token` or `POST /api/v1/auth/token`.
-- Mutating endpoints are restricted to loopback clients.
+- Mutating endpoints are restricted to loopback clients. The loopback-only oracle endpoints
+  (`POST /api/v1/oracle/attest` and `POST /api/v1/oracle/checkpoint`) are exempt from JWT auth
+  and rely on the loopback restriction plus the global rate limiter.
 
 ## WebSocket API Notes
 
