@@ -127,6 +127,18 @@ pub struct OracleAttestation {
     pub error: Option<String>,
 }
 
+/// Normalize and validate a ChronoNode operator ed25519 public key (hex, 32 bytes).
+pub fn normalize_operator_pubkey(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    let hex_part =
+        trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+    let bytes = hex::decode(hex_part).map_err(|e| format!("invalid hex: {}", e))?;
+    if bytes.len() != 32 {
+        return Err(format!("expected 32 bytes, got {} bytes", bytes.len()));
+    }
+    Ok(hex::encode(bytes).to_ascii_lowercase())
+}
+
 impl DormancyProof {
     /// Canonical byte string signed by ChronoNode and counter-signed by BaaLS.
     /// Format: {version}:{chain_id}:{address}:{dormant_since_be8}{current_be8}{threshold_be8}
@@ -169,6 +181,33 @@ impl DormancyProof {
 
         vk.verify(&self.canonical_message(), &sig)
             .map_err(|e| format!("signature verification failed: {}", e).into())
+    }
+
+    /// Verify the ChronoNode signature and, when `allowed_pubkeys` is non-empty, require the
+    /// proof's signer_pubkey to match one of the configured operator keys.
+    pub fn verify_chrononode_signature_with_allowlist(
+        &self,
+        allowed_pubkeys: &[String],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.verify_chrononode_signature()?;
+        if allowed_pubkeys.is_empty() {
+            return Ok(());
+        }
+        let signer = self.signer_pubkey.as_deref().ok_or("missing signer_pubkey")?;
+        let signer_norm = normalize_operator_pubkey(signer)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        for allowed in allowed_pubkeys {
+            let allowed_norm = normalize_operator_pubkey(allowed)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            if signer_norm == allowed_norm {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "ChronoNode signer_pubkey {} is not in the configured operator allowlist",
+            signer
+        )
+        .into())
     }
 
     /// Returns true when the proof satisfies the configured dormancy window.

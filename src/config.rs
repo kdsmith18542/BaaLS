@@ -158,6 +158,10 @@ pub struct OracleConfig {
     /// EVM chain ID of the hub (421614 = Arbitrum Sepolia)
     #[serde(default = "default_evm_chain_id")]
     pub evm_chain_id: u64,
+    /// Optional ChronoNode operator ed25519 pubkey allowlist (hex, 32 bytes each). When
+    /// non-empty, POST /api/v1/oracle/attest only accepts proofs signed by one of these keys.
+    #[serde(default)]
+    pub oracle_signer_pubkeys: Vec<String>,
 }
 
 fn default_evm_key_env() -> String {
@@ -468,6 +472,11 @@ impl Config {
                 "Invalid fee split: operator({}) + treasury({}) + burn({}) must equal 100",
                 self.fees.operator_percent, self.fees.treasury_percent, self.fees.burn_percent
             )));
+        }
+        for pubkey in &self.oracle.oracle_signer_pubkeys {
+            crate::oracle::normalize_operator_pubkey(pubkey).map_err(|e| {
+                ConfigError::Invalid(format!("Invalid oracle.oracle_signer_pubkeys entry: {}", e))
+            })?;
         }
         if let Some(addr) = self.fees.treasury_address.as_ref() {
             let trimmed = addr.trim();

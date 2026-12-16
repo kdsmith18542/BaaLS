@@ -546,6 +546,17 @@ fn extract_bearer_token(request: &tiny_http::Request) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+fn load_oracle_signer_allowlist(cfg: &Config) -> Result<Vec<String>, String> {
+    let entries: Vec<String> = match std::env::var("BAALS_ORACLE_SIGNER_PUBKEYS") {
+        Ok(raw) => {
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+        }
+        Err(_) => cfg.oracle.oracle_signer_pubkeys.clone(),
+    };
+    entries.iter().map(|key| crate::oracle::normalize_operator_pubkey(key)).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_health_server(
     runtime: BaaLSRuntime,
     bind_addr: String,
@@ -554,6 +565,7 @@ fn spawn_health_server(
     tls: Option<tiny_http::SslConfig>,
     health_only: bool,
     ws_port: u16,
+    allowed_oracle_signers: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = if let Some(ssl_cfg) = tls {
         Server::https(&bind_addr, ssl_cfg).map_err(|e| {
@@ -1911,9 +1923,12 @@ gas_used_per_block {}\n",
                                     return Err("missing address".into());
                                 }
 
-                                // Verify ChronoNode's signature on the proof (required)
+                                // Verify ChronoNode's signature on the proof (required) and
+                                // require the signer to be in the configured operator allowlist.
                                 proof
-                                    .verify_chrononode_signature()
+                                    .verify_chrononode_signature_with_allowlist(
+                                        &allowed_oracle_signers,
+                                    )
                                     .map_err(|e| format!("ChronoNode signature invalid: {}", e))?;
 
                                 proof
@@ -2533,6 +2548,13 @@ pub fn handle_node(
                 log::warn!("[Relay] relay.enabled=true but watcher is misconfigured — RelayWatcher disabled");
             }
 
+            let allowed_oracle_signers = load_oracle_signer_allowlist(&cfg)
+                .map_err(|e| format!("Invalid oracle signer allowlist: {}", e))?;
+            if cfg.oracle.enabled && allowed_oracle_signers.is_empty() {
+                log::warn!(
+                    "Oracle operator allowlist is empty: /api/v1/oracle/attest accepts any valid proof-internal ed25519 signer. Set BAALS_ORACLE_SIGNER_PUBKEYS or [oracle].oracle_signer_pubkeys."
+                );
+            }
             let health_bind = format!("127.0.0.1:{}", cfg.node.health_port);
             // BAALS_API_HOST lets an operator behind a reverse proxy keep the API on loopback.
             // Default stays 0.0.0.0 so existing deployments behave the same.
@@ -2563,6 +2585,7 @@ pub fn handle_node(
                     None,
                     true,
                     cfg.node.ws_port,
+                    allowed_oracle_signers.clone(),
                 )?;
                 spawn_health_server(
                     runtime.clone(),
@@ -2572,6 +2595,7 @@ pub fn handle_node(
                     Some(tiny_http::SslConfig { certificate: cert_bytes, private_key: key_bytes }),
                     false,
                     cfg.node.ws_port,
+                    allowed_oracle_signers,
                 )?;
                 info!("HTTPS API endpoint listening on https://{}", api_bind);
             } else {
@@ -2583,6 +2607,7 @@ pub fn handle_node(
                     None,
                     false,
                     cfg.node.ws_port,
+                    allowed_oracle_signers,
                 )?;
                 info!("HTTP API endpoint listening on http://{}", api_bind);
             }

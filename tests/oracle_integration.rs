@@ -60,6 +60,53 @@ mod phase_k_oracle_tests {
         assert!(proof.verify_chrononode_signature().is_err());
     }
 
+    #[test]
+    fn test_operator_pubkey_allowlist_is_enforced() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let pk = hex::encode(sk.verifying_key().to_bytes());
+        let mut proof = DormancyProof {
+            version: "chrononode:dormancy:v1".to_string(),
+            chain_id: "bitcoin".to_string(),
+            address: "1A1z7agoat7qcUeF".to_string(),
+            dormant_since_block: 700000,
+            current_block: 850000,
+            threshold_blocks: 100000,
+            signer_pubkey: Some(pk.clone()),
+            signature: None,
+            evm_wallet: None,
+            claim_type: 0,
+            confidence_tier: 0,
+            source_tx_hash: None,
+            zk_proof: None,
+            public_inputs: None,
+            proof_type: String::new(),
+            zk_proof_bincode: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
+        };
+        let sig = sk.sign(&proof.canonical_message());
+        proof.signature = Some(hex::encode(sig.to_bytes()));
+
+        assert!(proof.verify_chrononode_signature_with_allowlist(&[]).is_ok());
+        assert!(proof
+            .verify_chrononode_signature_with_allowlist(std::slice::from_ref(&pk))
+            .is_ok());
+        assert!(proof
+            .verify_chrononode_signature_with_allowlist(&[format!("0x{}", pk.to_uppercase())])
+            .is_ok());
+
+        let other = SigningKey::from_bytes(&[8u8; 32]);
+        let other_pk = hex::encode(other.verifying_key().to_bytes());
+        assert!(proof.verify_chrononode_signature_with_allowlist(&[other_pk]).is_err());
+        assert!(proof
+            .verify_chrononode_signature_with_allowlist(&["not-a-key".to_string()])
+            .is_err());
+    }
+
     /// Test that DormancyProof with missing signature is rejected.
     #[test]
     fn test_dormancy_proof_missing_signature() {
@@ -188,6 +235,7 @@ mod phase_k_oracle_tests {
             amoy_rpc: "https://rpc-amoy.polygon.technology/".to_string(),
             evm_private_key_env: "BAALS_EVM_PRIVATE_KEY".to_string(),
             evm_chain_id: 421614,
+            oracle_signer_pubkeys: Vec::new(),
         };
 
         // EVMSubmitter::new reads key from the env var; without it set, returns None
