@@ -128,6 +128,41 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
         }
     }
 
+    /// Loads a contract's account for staging. A contract whose code is stored
+    /// but that has no account (one deployed through the admin API, which
+    /// writes code directly) gets a zero-balance account, built the way a
+    /// deploy transaction builds one.
+    fn staged_contract<'a>(
+        &self,
+        staged: &'a mut HashMap<PublicKey, Account>,
+        cache: &HashMap<PublicKey, Account>,
+        contract_id: &ContractId,
+    ) -> Result<Option<&'a mut Account>, LedgerError> {
+        let pk = contract_account_public_key(contract_id);
+        if !staged.contains_key(&pk)
+            && !cache.contains_key(&pk)
+            && self.storage.get_account(&pk)?.is_none()
+        {
+            let Some(code) = self.storage.get_contract_code(contract_id)? else {
+                return Ok(None);
+            };
+            let mut smt = SparseMerkleTree::new();
+            for (key, value) in self.storage.contract_storage_read_all(contract_id)? {
+                smt.insert(Sha256::digest(&key).into(), value);
+            }
+            staged.insert(
+                pk,
+                Account::Contract {
+                    balance: 0,
+                    code_hash: Sha256::digest(&code).into(),
+                    storage_root_hash: smt.root(),
+                    nonce: 0,
+                },
+            );
+        }
+        self.staged_account(staged, cache, pk)
+    }
+
     /// Stages a successful call's value movements: `call_value` from the
     /// transaction sender to the called contract, then each contract transfer
     /// in order. The inner `Err` is a reason to fail the call (a transfer the
@@ -153,8 +188,7 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
 
         let mut staged = StagedValue::default();
         if call_value > 0 {
-            let pk = contract_account_public_key(called);
-            match self.staged_account(&mut staged.accounts, cache, pk)? {
+            match self.staged_contract(&mut staged.accounts, cache, called)? {
                 Some(account) => {
                     if let Err(e) = add(account, call_value) {
                         return Ok(Err(e));
@@ -169,8 +203,8 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
             }
         }
         for transfer in transfers {
-            let from_pk = contract_account_public_key(&transfer.from);
-            let Some(payer) = self.staged_account(&mut staged.accounts, cache, from_pk)? else {
+            let Some(payer) = self.staged_contract(&mut staged.accounts, cache, &transfer.from)?
+            else {
                 return Ok(Err(format!(
                     "paying contract {} not found",
                     hex::encode(transfer.from.to_bytes())
@@ -211,8 +245,7 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
                     }
                 }
                 crate::types::Address::Contract(cid) => {
-                    let pk = contract_account_public_key(cid);
-                    match self.staged_account(&mut staged.accounts, cache, pk)? {
+                    match self.staged_contract(&mut staged.accounts, cache, cid)? {
                         Some(account) => {
                             if let Err(e) = add(account, transfer.amount) {
                                 return Ok(Err(e));

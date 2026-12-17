@@ -296,3 +296,29 @@ fn a_contract_cannot_forward_value_it_does_not_have() {
     assert_eq!(chain.contract_balance(&vault), 0);
     assert_eq!(chain.balance(&chain.sender), 10_000);
 }
+
+#[test]
+fn value_reaches_a_contract_whose_code_was_stored_without_an_account() {
+    // The admin deploy API stores code directly and creates no account.
+    let mut chain = Chain::new(10_000);
+    let wasm = wat::parse_str(vault_wat(&payee())).unwrap();
+    let vault = ContractId::from_bytes(&[0x5a; 32]);
+    chain.storage.put_contract_code(&vault, &wasm).unwrap();
+    assert!(chain.storage.get_account(&contract_account_public_key(&vault)).unwrap().is_none());
+
+    let deposit = chain.call_tx(&vault, "deposit", Some(400));
+    let receipt = chain.apply(vec![deposit]).remove(0);
+    assert!(receipt.success, "{:?}", receipt.error_message);
+    assert_eq!(chain.contract_balance(&vault), 400);
+    let account = chain.storage.get_account(&contract_account_public_key(&vault)).unwrap();
+    let Some(Account::Contract { code_hash, .. }) = account else {
+        panic!("expected a contract account, got {account:?}");
+    };
+    assert_eq!(code_hash, <[u8; 32]>::from(Sha256::digest(&wasm)));
+
+    let pay = chain.call_tx(&vault, "pay", None);
+    let receipt = chain.apply(vec![pay]).remove(0);
+    assert!(receipt.success, "{:?}", receipt.error_message);
+    assert_eq!(chain.contract_balance(&vault), 100);
+    assert_eq!(chain.balance(&payee()), 300);
+}
