@@ -181,6 +181,42 @@ fn optional_sha256(value: &Option<String>) -> Vec<u8> {
     }
 }
 
+/// Normalize and validate a ChronoNode operator ed25519 public key (hex, 32 bytes).
+pub fn normalize_operator_pubkey(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    let hex_part =
+        trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+    let bytes = hex::decode(hex_part).map_err(|e| format!("invalid hex: {}", e))?;
+    if bytes.len() != 32 {
+        return Err(format!("expected 32 bytes, got {} bytes", bytes.len()));
+    }
+    Ok(hex::encode(bytes).to_ascii_lowercase())
+}
+
+/// Every ChronoNode key the node pins: `oracle.trusted_chrononode_pubkeys` plus the
+/// operator allowlist (`oracle.oracle_signer_pubkeys`, replaced by the comma-separated
+/// `BAALS_ORACLE_SIGNER_PUBKEYS` when that is set). Normalized and de-duplicated.
+pub fn pinned_signer_keys(
+    cfg: &OracleConfig,
+    env_allowlist: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let allowlist: Vec<String> = match env_allowlist {
+        Some(raw) => {
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+        }
+        None => cfg.oracle_signer_pubkeys.clone(),
+    };
+    let mut keys = Vec::new();
+    for key in cfg.trusted_chrononode_pubkeys.iter().chain(allowlist.iter()) {
+        let norm = normalize_operator_pubkey(key)
+            .map_err(|e| format!("pinned ChronoNode key {}: {}", key, e))?;
+        if !keys.contains(&norm) {
+            keys.push(norm);
+        }
+    }
+    Ok(keys)
+}
+
 impl DormancyProof {
     /// Canonical byte string signed by ChronoNode and counter-signed by BaaLS.
     /// Format: {version}:{chain_id}:{address}:{dormant_since_be8}{current_be8}{threshold_be8}
@@ -276,6 +312,33 @@ impl DormancyProof {
 
         vk.verify(&self.chrononode_signed_message(), &sig)
             .map_err(|e| format!("signature verification failed: {}", e).into())
+    }
+
+    /// Verify the ChronoNode signature and, when `allowed_pubkeys` is non-empty, require the
+    /// proof's signer_pubkey to match one of the configured operator keys.
+    pub fn verify_chrononode_signature_with_allowlist(
+        &self,
+        allowed_pubkeys: &[String],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.verify_chrononode_signature()?;
+        if allowed_pubkeys.is_empty() {
+            return Ok(());
+        }
+        let signer = self.signer_pubkey.as_deref().ok_or("missing signer_pubkey")?;
+        let signer_norm = normalize_operator_pubkey(signer)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        for allowed in allowed_pubkeys {
+            let allowed_norm = normalize_operator_pubkey(allowed)
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            if signer_norm == allowed_norm {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "ChronoNode signer_pubkey {} is not in the configured operator allowlist",
+            signer
+        )
+        .into())
     }
 
     /// Returns true when the proof satisfies the configured dormancy window.
@@ -553,8 +616,9 @@ impl AttestPolicy {
     /// Builds the policy from `[oracle]` config, reading the PQ seed from its env var.
     pub fn from_config(cfg: &OracleConfig) -> Result<Self, String> {
         let pq_key = PqAttestKey::from_env(&cfg.pq_seed_env)?;
+        let env_allowlist = std::env::var("BAALS_ORACLE_SIGNER_PUBKEYS").ok();
         Self::new(
-            &cfg.trusted_chrononode_pubkeys,
+            &pinned_signer_keys(cfg, env_allowlist.as_deref())?,
             cfg.allow_unbound_v1_proofs,
             pq_key,
             cfg.require_pq_attestation,
@@ -806,6 +870,22 @@ mod policy_tests {
         assert!(AttestPolicy::new(&["zz".to_string()], false, None, false).is_err());
         assert!(AttestPolicy::new(&["ab".repeat(31)], false, None, false).is_err());
         assert!(AttestPolicy::new(&trusted(), false, None, true).is_err(), "PQ required, no key");
+    }
+
+    #[test]
+    fn pinned_keys_merge_trusted_list_and_operator_allowlist() {
+        let a = "11".repeat(32);
+        let b = "22".repeat(32);
+        let cfg = OracleConfig {
+            trusted_chrononode_pubkeys: vec![a.clone()],
+            oracle_signer_pubkeys: vec![format!("0x{}", b.to_uppercase()), a.clone()],
+            ..Default::default()
+        };
+        assert_eq!(pinned_signer_keys(&cfg, None).unwrap(), vec![a.clone(), b.clone()]);
+        // The env allowlist replaces oracle_signer_pubkeys, not trusted_chrononode_pubkeys.
+        let c = "33".repeat(32);
+        assert_eq!(pinned_signer_keys(&cfg, Some(&format!(" {} ,", c))).unwrap(), vec![a, c]);
+        assert!(pinned_signer_keys(&cfg, Some("zz")).is_err());
     }
 
     #[test]

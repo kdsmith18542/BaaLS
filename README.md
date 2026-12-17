@@ -134,7 +134,14 @@ Canonical API routes are under `/api/v1/*` with legacy aliases preserved.
 
 - Read-only endpoints (health, blocks, account queries, read-only contract call) do not require a bearer token.
 - Mutating endpoints require a short-lived JWT obtained from `POST /auth/token` or `POST /api/v1/auth/token`.
-- Mutating endpoints are restricted to loopback clients.
+- Mutating endpoints are restricted to loopback clients. The loopback-only oracle endpoints
+  (`POST /api/v1/oracle/attest` and `POST /api/v1/oracle/checkpoint`) are exempt from JWT auth
+  and rely on the loopback restriction plus the global rate limiter.
+- `POST /api/v1/oracle/attest` verifies the ChronoNode ed25519 signature against the
+  `signer_pubkey` carried in the proof. Set `oracle.oracle_signer_pubkeys` in config or
+  `BAALS_ORACLE_SIGNER_PUBKEYS` (comma-separated 32-byte hex keys) to pin the allowed operator
+  key(s). These keys are pinned together with `oracle.trusted_chrononode_pubkeys`; with no
+  pinned key at all the endpoint refuses every proof (see docs/RELAYER_KEY_HARDENING.md).
 
 ## WebSocket API Notes
 

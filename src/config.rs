@@ -181,6 +181,11 @@ pub struct OracleConfig {
     /// Off-chain limits on what the oracle submitter key will sign.
     #[serde(default)]
     pub limits: crate::submit_guard::SubmitLimits,
+    /// ChronoNode operator ed25519 pubkey allowlist (hex, 32 bytes each). These keys are
+    /// pinned together with `trusted_chrononode_pubkeys`; `BAALS_ORACLE_SIGNER_PUBKEYS`
+    /// (comma-separated) replaces this list when set. No pinned key at all = attest nothing.
+    #[serde(default)]
+    pub oracle_signer_pubkeys: Vec<String>,
 }
 
 fn default_pq_seed_env() -> String {
@@ -502,6 +507,11 @@ impl Config {
                 "Invalid fee split: operator({}) + treasury({}) + burn({}) must equal 100",
                 self.fees.operator_percent, self.fees.treasury_percent, self.fees.burn_percent
             )));
+        }
+        for pubkey in &self.oracle.oracle_signer_pubkeys {
+            crate::oracle::normalize_operator_pubkey(pubkey).map_err(|e| {
+                ConfigError::Invalid(format!("Invalid oracle.oracle_signer_pubkeys entry: {}", e))
+            })?;
         }
         if let Some(addr) = self.fees.treasury_address.as_ref() {
             let trimmed = addr.trim();

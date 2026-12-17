@@ -2509,7 +2509,7 @@ pub fn handle_node(
                 Ok(p) => {
                     if p.trusted_signer_count() == 0 {
                         log::warn!(
-                            "[Oracle] oracle.trusted_chrononode_pubkeys is empty — /api/v1/oracle/attest will refuse every proof"
+                            "[Oracle] no ChronoNode keys pinned (oracle.trusted_chrononode_pubkeys, oracle.oracle_signer_pubkeys or BAALS_ORACLE_SIGNER_PUBKEYS) — /api/v1/oracle/attest will refuse every proof"
                         );
                     }
                     Some(std::sync::Arc::new(p))
