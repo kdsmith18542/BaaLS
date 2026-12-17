@@ -629,6 +629,21 @@ fn spawn_health_server(
                         );
                         continue;
                     }
+                    // Refuse a declared body over this URL's limit before any routing or auth.
+                    // Handlers read bodies through `read_request_body`, which enforces the
+                    // same limit on bodies without a (truthful) Content-Length.
+                    let body_limit = max_body_bytes(request_url_str);
+                    if request.body_length().is_some_and(|len| len > body_limit) {
+                        respond_json(
+                            request,
+                            413,
+                            serde_json::json!({
+                                "error": BodyReadError::TooLarge { limit: body_limit }.to_string()
+                            })
+                            .to_string(),
+                        );
+                        continue;
+                    }
 
                     if health_only {
                         if is_health {
@@ -728,8 +743,17 @@ fn spawn_health_server(
                     }
 
                     if is_auth_token_endpoint {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let token_req: AuthTokenRequest = serde_json::from_str(&body)?;
@@ -907,8 +931,17 @@ fn spawn_health_server(
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/tx/submit" | "/api/v1/transactions")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         // Signed transactions are open to any client: the
                         // runtime checks signature, chain id, nonce, gas and
                         // balance. Validator-set changes stay operator-only.
@@ -941,8 +974,17 @@ fn spawn_health_server(
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/account" | "/api/v1/accounts")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let v: serde_json::Value = serde_json::from_str(&body)?;
@@ -967,8 +1009,17 @@ fn spawn_health_server(
                             "/contract/deploy" | "/api/v1/contracts/deploy"
                         )
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let v: serde_json::Value = serde_json::from_str(&body)?;
@@ -1007,8 +1058,17 @@ fn spawn_health_server(
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/contract/call" | "/api/v1/contracts/invoke")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let v: serde_json::Value = serde_json::from_str(&body)?;
@@ -1064,8 +1124,17 @@ fn spawn_health_server(
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/contract/query" | "/api/v1/contracts/call")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let v: serde_json::Value = serde_json::from_str(&body)?;
@@ -1100,8 +1169,17 @@ fn spawn_health_server(
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/api/v1/contracts/estimate-gas")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let v: serde_json::Value = serde_json::from_str(&body)?;
@@ -1574,8 +1652,17 @@ gas_used_per_block {}\n",
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/api/v1/peers")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let result: Result<serde_json::Value, _> = serde_json::from_str(&body);
                         match result.and_then(|v| {
                             v["address"]
@@ -1650,8 +1737,17 @@ gas_used_per_block {}\n",
                     } else if request.method() == &Method::Post
                         && matches!(request_url_str, "/api/v1/admin/signers")
                     {
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let result: Result<serde_json::Value, _> = serde_json::from_str(&body);
                         match result.and_then(|v| {
                             v["public_key"]
@@ -1763,8 +1859,17 @@ gas_used_per_block {}\n",
                         // ChronoNode submits tip/coverage/root; BaaLS assigns the timestamp and
                         // monotonic nonce, signs the EIP-712 checkpoint with the separate
                         // checkpoint key, persists the feed, and returns the signature.
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 use crate::checkpoint::{
@@ -1914,8 +2019,17 @@ gas_used_per_block {}\n",
                         // ChronoNode submits a DormancyProof; BaaLS verifies the ChronoNode
                         // ed25519 signature, counter-signs with the node key, stores in the
                         // oracle namespace, and returns the OracleAttestation.
-                        let mut body = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body);
+                        let body = match read_request_body(&mut request) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                respond_json(
+                                    request,
+                                    e.status(),
+                                    serde_json::json!({"error": e.to_string()}).to_string(),
+                                );
+                                continue;
+                            }
+                        };
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 use crate::oracle::{
@@ -2867,5 +2981,166 @@ mod api_bind_host_tests {
     #[test]
     fn rejects_hostnames() {
         assert!(api_bind_host(Some("localhost".into())).is_err());
+    }
+}
+
+/// Largest POST body for endpoints that carry a signed transaction or contract code. A deploy
+/// may carry up to 10 MiB of WASM (`contracts.rs`), and the transaction JSON encodes each byte
+/// as a decimal number plus a comma (up to 4 characters), so 40 MiB plus room for the other
+/// fields. The API serves one request at a time, so this also bounds the memory a body can use.
+const MAX_TX_BODY_BYTES: usize = 42 * 1024 * 1024;
+
+/// Largest POST body for every other endpoint (auth, accounts, peers, admin, oracle).
+const MAX_SMALL_BODY_BYTES: usize = 1024 * 1024;
+
+/// The body size limit for a request URL.
+fn max_body_bytes(url: &str) -> usize {
+    let path = url.split('?').next().unwrap_or(url);
+    match path {
+        "/tx/submit"
+        | "/api/v1/transactions"
+        | "/contract/deploy"
+        | "/api/v1/contracts/deploy"
+        | "/contract/call"
+        | "/api/v1/contracts/invoke"
+        | "/contract/query"
+        | "/api/v1/contracts/call"
+        | "/api/v1/contracts/estimate-gas" => MAX_TX_BODY_BYTES,
+        _ => MAX_SMALL_BODY_BYTES,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BodyReadError {
+    TooLarge { limit: usize },
+    Invalid(String),
+}
+
+impl BodyReadError {
+    fn status(&self) -> u16 {
+        match self {
+            BodyReadError::TooLarge { .. } => 413,
+            BodyReadError::Invalid(_) => 400,
+        }
+    }
+}
+
+impl std::fmt::Display for BodyReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BodyReadError::TooLarge { limit } => {
+                write!(f, "request body too large (limit {limit} bytes)")
+            }
+            BodyReadError::Invalid(e) => write!(f, "could not read request body: {e}"),
+        }
+    }
+}
+
+/// Read a request body of at most `limit` bytes. A declared `Content-Length` over the limit is
+/// refused before anything is read, and the read itself stops one byte past the limit, so a
+/// chunked or mislabelled body cannot grow past it either.
+fn read_capped_body<R: std::io::Read>(
+    reader: R,
+    declared_len: Option<usize>,
+    limit: usize,
+) -> Result<String, BodyReadError> {
+    use std::io::Read;
+    if declared_len.is_some_and(|len| len > limit) {
+        return Err(BodyReadError::TooLarge { limit });
+    }
+    let mut buf = Vec::with_capacity(declared_len.unwrap_or(0).min(limit));
+    reader
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| BodyReadError::Invalid(e.to_string()))?;
+    if buf.len() > limit {
+        return Err(BodyReadError::TooLarge { limit });
+    }
+    String::from_utf8(buf).map_err(|e| BodyReadError::Invalid(e.to_string()))
+}
+
+/// Read a tiny_http request body under the limit for its URL.
+fn read_request_body(request: &mut tiny_http::Request) -> Result<String, BodyReadError> {
+    let limit = max_body_bytes(request.url());
+    let declared = request.body_length();
+    read_capped_body(request.as_reader(), declared, limit)
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    use super::*;
+
+    #[test]
+    fn transaction_endpoints_get_the_large_limit() {
+        assert_eq!(max_body_bytes("/api/v1/transactions"), MAX_TX_BODY_BYTES);
+        assert_eq!(max_body_bytes("/tx/submit?x=1"), MAX_TX_BODY_BYTES);
+        assert_eq!(max_body_bytes("/api/v1/contracts/deploy"), MAX_TX_BODY_BYTES);
+        assert_eq!(max_body_bytes("/api/v1/auth/token"), MAX_SMALL_BODY_BYTES);
+        assert_eq!(max_body_bytes("/api/v1/oracle/attest"), MAX_SMALL_BODY_BYTES);
+        assert_eq!(max_body_bytes("/anything-else"), MAX_SMALL_BODY_BYTES);
+    }
+
+    #[test]
+    fn largest_deploy_transaction_fits_the_limit() {
+        // A 10 MiB contract of 0xFF bytes is the worst case for the JSON number encoding.
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
+        let sender = crate::PublicKey::from(key.verifying_key());
+        let mut tx = crate::Transaction {
+            hash: [0u8; 32],
+            sender,
+            nonce: 1,
+            timestamp: 1,
+            recipient: crate::Address::Wallet(sender),
+            payload: crate::TransactionPayload::ContractDeploy {
+                wasm_bytes: vec![0xFF; 10 * 1024 * 1024],
+                init_payload: None,
+            },
+            signature: crate::TransactionSignature::from_bytes(&[0u8; 64]).unwrap(),
+            gas_limit: 10_000_000,
+            gas_price: 1,
+            priority: 0,
+            metadata: None,
+            chain_id: 1,
+        };
+        tx.hash = tx.calculate_hash().unwrap();
+        tx.sign(&key).unwrap();
+        let json = serde_json::to_string(&tx).unwrap();
+        assert!(json.len() <= MAX_TX_BODY_BYTES, "{} > {}", json.len(), MAX_TX_BODY_BYTES);
+    }
+
+    #[test]
+    fn body_at_the_limit_is_read() {
+        let body = "a".repeat(64);
+        assert_eq!(read_capped_body(body.as_bytes(), Some(64), 64).unwrap(), body);
+        assert_eq!(read_capped_body(body.as_bytes(), None, 64).unwrap(), body);
+    }
+
+    #[test]
+    fn declared_length_over_the_limit_is_refused_before_reading() {
+        struct Unreadable;
+        impl std::io::Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("body must not be read");
+            }
+        }
+        let err = read_capped_body(Unreadable, Some(65), 64).unwrap_err();
+        assert_eq!(err, BodyReadError::TooLarge { limit: 64 });
+        assert_eq!(err.status(), 413);
+    }
+
+    #[test]
+    fn undeclared_or_understated_body_stops_at_the_limit() {
+        // Chunked bodies have no Content-Length; a lying one understates it.
+        let body = vec![b'a'; 10_000];
+        for declared in [None, Some(10)] {
+            let err = read_capped_body(body.as_slice(), declared, 64).unwrap_err();
+            assert_eq!(err.status(), 413);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_is_a_bad_request() {
+        let err = read_capped_body([0xFFu8, 0xFE].as_slice(), None, 64).unwrap_err();
+        assert_eq!(err.status(), 400);
     }
 }
