@@ -158,10 +158,38 @@ pub struct OracleConfig {
     /// EVM chain ID of the hub (421614 = Arbitrum Sepolia)
     #[serde(default = "default_evm_chain_id")]
     pub evm_chain_id: u64,
-    /// Optional ChronoNode operator ed25519 pubkey allowlist (hex, 32 bytes each). When
-    /// non-empty, POST /api/v1/oracle/attest only accepts proofs signed by one of these keys.
+    /// ChronoNode operator ed25519 public keys (hex, 32 bytes) whose dormancy
+    /// proofs BaaLS will counter-sign and submit. Empty = attest nothing (fail closed).
+    #[serde(default)]
+    pub trusted_chrononode_pubkeys: Vec<String>,
+    /// Accept `...:v1` proofs, whose ChronoNode signature does not cover
+    /// `evm_wallet`, `claim_type`, `confidence_tier` or `source_tx_hash`.
+    /// Off by default: keep it on only until ChronoNode signs v2 proofs.
+    #[serde(default)]
+    pub allow_unbound_v1_proofs: bool,
+    /// Env var holding the 32-byte hex seed of the BaaLS ML-DSA-65 attestation key.
+    /// When set, every attestation also carries a post-quantum co-signature.
+    #[serde(default = "default_pq_seed_env")]
+    pub pq_seed_env: String,
+    /// Refuse to submit an attestation that has no valid ML-DSA-65 co-signature.
+    #[serde(default)]
+    pub require_pq_attestation: bool,
+    /// Refuse to start the relay watcher unless it signs with a key separate from
+    /// the oracle submitter's (`relay.evm_private_key_env`, different address).
+    #[serde(default)]
+    pub require_split_keys: bool,
+    /// Off-chain limits on what the oracle submitter key will sign.
+    #[serde(default)]
+    pub limits: crate::submit_guard::SubmitLimits,
+    /// ChronoNode operator ed25519 pubkey allowlist (hex, 32 bytes each). These keys are
+    /// pinned together with `trusted_chrononode_pubkeys`; `BAALS_ORACLE_SIGNER_PUBKEYS`
+    /// (comma-separated) replaces this list when set. No pinned key at all = attest nothing.
     #[serde(default)]
     pub oracle_signer_pubkeys: Vec<String>,
+}
+
+fn default_pq_seed_env() -> String {
+    "BAALS_PQ_ATTEST_SEED".to_string()
 }
 
 fn default_evm_key_env() -> String {
@@ -223,6 +251,13 @@ pub struct RelayConfig {
     /// Path for persisting scanned-block cursors and processed-nonce set.
     #[serde(default = "default_relay_state_path")]
     pub state_path: String,
+    /// Env var holding the relay watcher's own secp256k1 key (RELAY_MINTER_ROLE).
+    /// Unset = reuse `oracle.evm_private_key_env` (one key for both roles; warned).
+    #[serde(default)]
+    pub evm_private_key_env: Option<String>,
+    /// Off-chain limits on what the relay key will sign (`mintForRelay` amounts).
+    #[serde(default)]
+    pub limits: crate::submit_guard::SubmitLimits,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

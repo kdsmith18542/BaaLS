@@ -10,10 +10,23 @@
 ///     → stores in contract-storage namespace (oracle_namespace_id)
 ///     → returns OracleAttestation (signed) to ChronoNode
 ///   ChronoNode submits OracleAttestation to Resurgence RewardDistributor on-chain
+use crate::config::OracleConfig;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use fips204::ml_dsa_65;
+use fips204::traits::{KeyGen, SerDes, Signer as PqSignerTrait, Verifier as PqVerifierTrait};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroize;
+
+/// Domain tag that opens every v2 binding message.
+pub const BINDING_DOMAIN: &[u8] = b"baals:oracle:binding:v2";
+
+/// ML-DSA (FIPS 204) context string for BaaLS attestation co-signatures.
+pub const PQ_CONTEXT: &[u8] = b"baals-attest-v2";
+
+/// Name recorded in `OracleAttestation::pq_scheme`.
+pub const PQ_SCHEME_ML_DSA_65: &str = "ml-dsa-65";
 
 /// Fixed 32-byte namespace used as the "contract ID" for oracle attestation storage.
 /// Derived from SHA256("baals:oracle:v1") — no real WASM contract required; the REST
@@ -125,6 +138,47 @@ pub struct OracleAttestation {
     pub submitted_at: Option<u64>,
     /// Error message if submission failed
     pub error: Option<String>,
+    /// SHA-256 of `proof.binding_message()` (hex, 0x-prefixed). Set for every
+    /// attestation signed by this version.
+    #[serde(default)]
+    pub binding_digest: Option<String>,
+    /// BaaLS ed25519 signature over `proof.binding_message()` (hex, 64 bytes).
+    /// Unlike `baals_signature`, it covers the recipient wallet and claim type.
+    #[serde(default)]
+    pub baals_binding_signature: Option<String>,
+    /// Post-quantum scheme of `pq_signature`, e.g. "ml-dsa-65".
+    #[serde(default)]
+    pub pq_scheme: Option<String>,
+    /// BaaLS ML-DSA-65 public key (hex, 1952 bytes).
+    #[serde(default)]
+    pub pq_pubkey: Option<String>,
+    /// BaaLS ML-DSA-65 signature over the same `proof.binding_message()` bytes
+    /// the ed25519 binding signature covers (hex, 3309 bytes).
+    #[serde(default)]
+    pub pq_signature: Option<String>,
+}
+
+fn put_field(msg: &mut Vec<u8>, field: &[u8]) {
+    msg.extend_from_slice(&(field.len() as u32).to_be_bytes());
+    msg.extend_from_slice(field);
+}
+
+fn normalized_hex(value: &Option<String>) -> String {
+    value
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase().trim_start_matches("0x").to_string())
+        .unwrap_or_default()
+}
+
+fn optional_sha256(value: &Option<String>) -> Vec<u8> {
+    match value.as_deref() {
+        Some(v) => {
+            let norm = v.trim().to_ascii_lowercase();
+            let norm = norm.trim_start_matches("0x");
+            Sha256::digest(norm.as_bytes()).to_vec()
+        }
+        None => Vec::new(),
+    }
 }
 
 /// Normalize and validate a ChronoNode operator ed25519 public key (hex, 32 bytes).
@@ -137,6 +191,30 @@ pub fn normalize_operator_pubkey(value: &str) -> Result<String, String> {
         return Err(format!("expected 32 bytes, got {} bytes", bytes.len()));
     }
     Ok(hex::encode(bytes).to_ascii_lowercase())
+}
+
+/// Every ChronoNode key the node pins: `oracle.trusted_chrononode_pubkeys` plus the
+/// operator allowlist (`oracle.oracle_signer_pubkeys`, replaced by the comma-separated
+/// `BAALS_ORACLE_SIGNER_PUBKEYS` when that is set). Normalized and de-duplicated.
+pub fn pinned_signer_keys(
+    cfg: &OracleConfig,
+    env_allowlist: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let allowlist: Vec<String> = match env_allowlist {
+        Some(raw) => {
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+        }
+        None => cfg.oracle_signer_pubkeys.clone(),
+    };
+    let mut keys = Vec::new();
+    for key in cfg.trusted_chrononode_pubkeys.iter().chain(allowlist.iter()) {
+        let norm = normalize_operator_pubkey(key)
+            .map_err(|e| format!("pinned ChronoNode key {}: {}", key, e))?;
+        if !keys.contains(&norm) {
+            keys.push(norm);
+        }
+    }
+    Ok(keys)
 }
 
 impl DormancyProof {
@@ -156,7 +234,60 @@ impl DormancyProof {
         msg
     }
 
+    /// True when the proof declares the v2 format (`version` ends in ":v2").
+    pub fn is_v2(&self) -> bool {
+        self.version.ends_with(":v2")
+    }
+
+    /// Full-binding message (v2). Every field that decides who is paid and how
+    /// much is inside it, length-prefixed so no two field sets share bytes:
+    ///
+    /// ```text
+    /// field(x) = u32_be(len(x)) || x
+    /// field("baals:oracle:binding:v2") field(version) field(chain_id) field(address)
+    /// field(u64_be dormant_since_block) field(u64_be current_block) field(u64_be threshold_blocks)
+    /// field(lowercase evm_wallet without "0x", or "") field([claim_type]) field([confidence_tier])
+    /// field(lowercase source_tx_hash without "0x", or "")
+    /// field(sha256(lowercase zk_proof hex without "0x"), or "")
+    /// field(sha256(lowercase public_inputs hex without "0x"), or "")
+    /// ```
+    pub fn binding_message(&self) -> Vec<u8> {
+        let mut msg = Vec::new();
+        put_field(&mut msg, BINDING_DOMAIN);
+        put_field(&mut msg, self.version.as_bytes());
+        put_field(&mut msg, self.chain_id.as_bytes());
+        put_field(&mut msg, self.address.as_bytes());
+        put_field(&mut msg, &self.dormant_since_block.to_be_bytes());
+        put_field(&mut msg, &self.current_block.to_be_bytes());
+        put_field(&mut msg, &self.threshold_blocks.to_be_bytes());
+        put_field(&mut msg, normalized_hex(&self.evm_wallet).as_bytes());
+        put_field(&mut msg, &[self.claim_type]);
+        put_field(&mut msg, &[self.confidence_tier]);
+        put_field(&mut msg, normalized_hex(&self.source_tx_hash).as_bytes());
+        put_field(&mut msg, &optional_sha256(&self.zk_proof));
+        put_field(&mut msg, &optional_sha256(&self.public_inputs));
+        msg
+    }
+
+    /// SHA-256 of `binding_message()`, hex with 0x prefix.
+    pub fn binding_digest_hex(&self) -> String {
+        format!("0x{}", hex::encode(Sha256::digest(self.binding_message())))
+    }
+
+    /// The bytes ChronoNode must have signed: the binding message for v2 proofs,
+    /// the legacy canonical message otherwise.
+    pub fn chrononode_signed_message(&self) -> Vec<u8> {
+        if self.is_v2() {
+            self.binding_message()
+        } else {
+            self.canonical_message()
+        }
+    }
+
     /// Verify the ChronoNode operator signature on this proof.
+    ///
+    /// This checks the signature only. It accepts any key; use
+    /// [`AttestPolicy::verify_proof`] to also require a pinned ChronoNode key.
     pub fn verify_chrononode_signature(&self) -> Result<(), Box<dyn std::error::Error>> {
         let pubkey_hex = self.signer_pubkey.as_deref().ok_or("missing signer_pubkey")?;
         let sig_hex = self.signature.as_deref().ok_or("missing signature")?;
@@ -179,7 +310,7 @@ impl DormancyProof {
         sig_arr.copy_from_slice(&sig_bytes);
         let sig = Signature::from_bytes(&sig_arr);
 
-        vk.verify(&self.canonical_message(), &sig)
+        vk.verify(&self.chrononode_signed_message(), &sig)
             .map_err(|e| format!("signature verification failed: {}", e).into())
     }
 
@@ -300,6 +431,8 @@ pub fn sign_attestation(
 ) -> OracleAttestation {
     let vk = signing_key.verifying_key();
     let sig = signing_key.sign(&proof.canonical_message());
+    let binding_sig = signing_key.sign(&proof.binding_message());
+    let binding_digest = proof.binding_digest_hex();
 
     let attestation_id = {
         let mut h = Sha256::new();
@@ -355,6 +488,251 @@ pub fn sign_attestation(
         created_at: now,
         submitted_at: None,
         error: None,
+        binding_digest: Some(binding_digest),
+        baals_binding_signature: Some(hex::encode(binding_sig.to_bytes())),
+        pq_scheme: None,
+        pq_pubkey: None,
+        pq_signature: None,
+    }
+}
+
+// ── Post-quantum co-signing (ML-DSA-65, FIPS 204) ────────────────────────────
+
+/// BaaLS ML-DSA-65 attestation key, derived deterministically from a 32-byte seed.
+pub struct PqAttestKey {
+    sk: ml_dsa_65::PrivateKey,
+    pk_bytes: Vec<u8>,
+}
+
+impl PqAttestKey {
+    /// Derives the key pair from a 32-byte seed (FIPS 204 `ML-DSA.KeyGen_internal`).
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(seed);
+        Self { sk, pk_bytes: pk.into_bytes().to_vec() }
+    }
+
+    /// Reads a hex seed from the named env var. `Ok(None)` when the name is empty
+    /// or the variable is unset; an error when it is set but malformed.
+    pub fn from_env(var_name: &str) -> Result<Option<Self>, String> {
+        if var_name.is_empty() {
+            return Ok(None);
+        }
+        let Ok(raw) = std::env::var(var_name) else {
+            return Ok(None);
+        };
+        let mut bytes = hex::decode(raw.trim().trim_start_matches("0x"))
+            .map_err(|_| format!("{} is not hex", var_name))?;
+        if bytes.len() != 32 {
+            bytes.zeroize();
+            return Err(format!("{} must be a 32-byte hex seed", var_name));
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&bytes);
+        bytes.zeroize();
+        let key = Self::from_seed(&seed);
+        seed.zeroize();
+        Ok(Some(key))
+    }
+
+    /// The ML-DSA-65 public key, hex.
+    pub fn public_key_hex(&self) -> String {
+        hex::encode(&self.pk_bytes)
+    }
+
+    /// Signs `msg` under the BaaLS attestation context string.
+    pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, String> {
+        let sig = self.sk.try_sign(msg, PQ_CONTEXT).map_err(|e| e.to_string())?;
+        Ok(sig.to_vec())
+    }
+}
+
+/// Verifies an ML-DSA-65 signature made with [`PqAttestKey::sign`].
+pub fn verify_pq_signature(pubkey_hex: &str, msg: &[u8], sig_hex: &str) -> Result<(), String> {
+    let pk_bytes = hex::decode(pubkey_hex.trim_start_matches("0x"))
+        .map_err(|_| "pq_pubkey is not hex".to_string())?;
+    let pk_arr: [u8; ml_dsa_65::PK_LEN] =
+        pk_bytes.as_slice().try_into().map_err(|_| "pq_pubkey has the wrong length".to_string())?;
+    let pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
+        .map_err(|e| format!("bad pq_pubkey: {}", e))?;
+    let sig_bytes = hex::decode(sig_hex.trim_start_matches("0x"))
+        .map_err(|_| "pq_signature is not hex".to_string())?;
+    let sig: [u8; ml_dsa_65::SIG_LEN] = sig_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "pq_signature has the wrong length".to_string())?;
+    if pk.verify(msg, &sig, PQ_CONTEXT) {
+        Ok(())
+    } else {
+        Err("ML-DSA-65 signature verification failed".to_string())
+    }
+}
+
+// ── Attestation policy ───────────────────────────────────────────────────────
+
+/// What BaaLS will counter-sign, and what the EVM submitter will put on chain.
+///
+/// - Only ChronoNode keys listed in `oracle.trusted_chrononode_pubkeys` are accepted.
+///   An empty list refuses every proof.
+/// - v1 proofs (whose ChronoNode signature leaves the recipient wallet and claim type
+///   unsigned) are refused unless `oracle.allow_unbound_v1_proofs` is set.
+/// - With a PQ seed configured, every attestation carries an ML-DSA-65 co-signature
+///   over the same binding message as the ed25519 binding signature.
+pub struct AttestPolicy {
+    trusted_signers: Vec<[u8; 32]>,
+    allow_unbound_v1: bool,
+    pq_key: Option<PqAttestKey>,
+    require_pq: bool,
+}
+
+impl AttestPolicy {
+    /// Builds a policy from explicit parts.
+    pub fn new(
+        trusted_pubkeys_hex: &[String],
+        allow_unbound_v1: bool,
+        pq_key: Option<PqAttestKey>,
+        require_pq: bool,
+    ) -> Result<Self, String> {
+        let mut trusted_signers = Vec::with_capacity(trusted_pubkeys_hex.len());
+        for key in trusted_pubkeys_hex {
+            let bytes = hex::decode(key.trim().trim_start_matches("0x"))
+                .map_err(|_| format!("trusted ChronoNode key is not hex: {}", key))?;
+            let arr: [u8; 32] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| format!("trusted ChronoNode key must be 32 bytes: {}", key))?;
+            VerifyingKey::from_bytes(&arr).map_err(|_| {
+                format!("trusted ChronoNode key is not a valid ed25519 key: {}", key)
+            })?;
+            trusted_signers.push(arr);
+        }
+        if require_pq && pq_key.is_none() {
+            return Err(
+                "require_pq_attestation is set but no ML-DSA-65 seed is configured".to_string()
+            );
+        }
+        Ok(Self { trusted_signers, allow_unbound_v1, pq_key, require_pq })
+    }
+
+    /// Builds the policy from `[oracle]` config, reading the PQ seed from its env var.
+    pub fn from_config(cfg: &OracleConfig) -> Result<Self, String> {
+        let pq_key = PqAttestKey::from_env(&cfg.pq_seed_env)?;
+        let env_allowlist = std::env::var("BAALS_ORACLE_SIGNER_PUBKEYS").ok();
+        Self::new(
+            &pinned_signer_keys(cfg, env_allowlist.as_deref())?,
+            cfg.allow_unbound_v1_proofs,
+            pq_key,
+            cfg.require_pq_attestation,
+        )
+    }
+
+    /// The node's ML-DSA-65 key, if one is configured.
+    pub fn pq_key(&self) -> Option<&PqAttestKey> {
+        self.pq_key.as_ref()
+    }
+
+    /// Number of pinned ChronoNode keys.
+    pub fn trusted_signer_count(&self) -> usize {
+        self.trusted_signers.len()
+    }
+
+    /// Accepts a proof only if a pinned ChronoNode key signed the right message.
+    pub fn verify_proof(&self, proof: &DormancyProof) -> Result<(), String> {
+        if self.trusted_signers.is_empty() {
+            return Err("no trusted ChronoNode keys are configured \
+                 (oracle.trusted_chrononode_pubkeys); refusing all proofs"
+                .to_string());
+        }
+        if !proof.is_v2() && !self.allow_unbound_v1 {
+            return Err("v1 proof refused: its ChronoNode signature does not cover \
+                 evm_wallet or claim_type. ChronoNode must sign v2 proofs \
+                 (or set oracle.allow_unbound_v1_proofs while it catches up)"
+                .to_string());
+        }
+        let pubkey_hex = proof.signer_pubkey.as_deref().ok_or("missing signer_pubkey")?;
+        let pubkey = hex::decode(pubkey_hex.trim_start_matches("0x"))
+            .map_err(|_| "signer_pubkey is not hex".to_string())?;
+        if !self.trusted_signers.iter().any(|k| k.as_slice() == pubkey.as_slice()) {
+            return Err("signer_pubkey is not a trusted ChronoNode key".to_string());
+        }
+        proof.verify_chrononode_signature().map_err(|e| e.to_string())
+    }
+
+    /// Counter-signs a proof that already passed [`Self::verify_proof`].
+    pub fn sign(
+        &self,
+        proof: DormancyProof,
+        signing_key: &SigningKey,
+        attested_at_block: u64,
+        baals_block_hash: [u8; 32],
+    ) -> Result<OracleAttestation, String> {
+        let mut attestation =
+            sign_attestation(proof, signing_key, attested_at_block, baals_block_hash);
+        if let Some(pq) = &self.pq_key {
+            let sig = pq.sign(&attestation.proof.binding_message())?;
+            attestation.pq_scheme = Some(PQ_SCHEME_ML_DSA_65.to_string());
+            attestation.pq_pubkey = Some(pq.public_key_hex());
+            attestation.pq_signature = Some(hex::encode(sig));
+        } else if self.require_pq {
+            return Err("ML-DSA-65 co-signature required but no key is configured".to_string());
+        }
+        Ok(attestation)
+    }
+
+    /// Re-checks a stored attestation end to end before the EVM key signs for it:
+    /// pinned ChronoNode signature, this node's own ed25519 binding signature over
+    /// every claim field, and (when configured) this node's ML-DSA-65 co-signature.
+    pub fn verify_for_submit(
+        &self,
+        attestation: &OracleAttestation,
+        expected_baals_pubkey: &[u8; 32],
+    ) -> Result<(), String> {
+        self.verify_proof(&attestation.proof)?;
+
+        let baals_pk = hex::decode(attestation.baals_pubkey.trim_start_matches("0x"))
+            .map_err(|_| "baals_pubkey is not hex".to_string())?;
+        if baals_pk.as_slice() != expected_baals_pubkey.as_slice() {
+            return Err("attestation was not signed by this node's key".to_string());
+        }
+
+        let digest = attestation.proof.binding_digest_hex();
+        if attestation.binding_digest.as_deref() != Some(digest.as_str()) {
+            return Err("binding digest does not match the proof".to_string());
+        }
+
+        let sig_hex = attestation
+            .baals_binding_signature
+            .as_deref()
+            .ok_or("attestation has no binding signature (made before v2); re-attest it")?;
+        let sig_bytes = hex::decode(sig_hex.trim_start_matches("0x"))
+            .map_err(|_| "baals_binding_signature is not hex".to_string())?;
+        let sig_arr: [u8; 64] = sig_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "baals_binding_signature must be 64 bytes".to_string())?;
+        let vk = VerifyingKey::from_bytes(expected_baals_pubkey)
+            .map_err(|e| format!("bad node key: {}", e))?;
+        let message = attestation.proof.binding_message();
+        vk.verify(&message, &Signature::from_bytes(&sig_arr))
+            .map_err(|_| "BaaLS binding signature verification failed".to_string())?;
+
+        if let Some(own) = &self.pq_key {
+            match (&attestation.pq_signature, &attestation.pq_pubkey) {
+                (Some(sig), Some(pk)) => {
+                    if attestation.pq_scheme.as_deref() != Some(PQ_SCHEME_ML_DSA_65) {
+                        return Err("unknown pq_scheme".to_string());
+                    }
+                    if !pk.eq_ignore_ascii_case(&own.public_key_hex()) {
+                        return Err("pq_pubkey is not this node's ML-DSA-65 key".to_string());
+                    }
+                    verify_pq_signature(pk, &message, sig)?;
+                }
+                _ if self.require_pq => {
+                    return Err("attestation has no ML-DSA-65 co-signature".to_string());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -374,4 +752,219 @@ pub fn chain_index_key(chain_id: &str) -> Vec<u8> {
 /// Format: "oracle:chains"
 pub fn chains_storage_key() -> Vec<u8> {
     b"oracle:chains".to_vec()
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    fn chrononode_key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn baals_key() -> SigningKey {
+        SigningKey::from_bytes(&[9u8; 32])
+    }
+
+    fn proof(version: &str) -> DormancyProof {
+        DormancyProof {
+            version: version.to_string(),
+            chain_id: "bitcoin".to_string(),
+            address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa".to_string(),
+            dormant_since_block: 500_000,
+            current_block: 800_000,
+            threshold_blocks: 262_800,
+            signer_pubkey: None,
+            signature: None,
+            evm_wallet: Some("0x1111111111111111111111111111111111111111".to_string()),
+            claim_type: 4,
+            confidence_tier: 2,
+            source_tx_hash: None,
+            proof_type: String::new(),
+            zk_proof: None,
+            zk_proof_bincode: None,
+            public_inputs: None,
+            zk_proof_version: 0,
+            checkpoint: None,
+            checkpoint_signature: None,
+            source_address_hash: None,
+            proof_hash_v2: None,
+            activity_proof: None,
+        }
+    }
+
+    fn signed(version: &str) -> DormancyProof {
+        let sk = chrononode_key();
+        let mut p = proof(version);
+        p.signer_pubkey = Some(hex::encode(sk.verifying_key().to_bytes()));
+        let sig = sk.sign(&p.chrononode_signed_message());
+        p.signature = Some(hex::encode(sig.to_bytes()));
+        p
+    }
+
+    fn trusted() -> Vec<String> {
+        vec![hex::encode(chrononode_key().verifying_key().to_bytes())]
+    }
+
+    fn policy(allow_v1: bool, pq: Option<PqAttestKey>, require_pq: bool) -> AttestPolicy {
+        AttestPolicy::new(&trusted(), allow_v1, pq, require_pq).unwrap()
+    }
+
+    #[test]
+    fn binding_message_covers_payout_fields() {
+        let base = proof("chrononode:dormancy:v2");
+        let mut wallet = base.clone();
+        wallet.evm_wallet = Some("0x2222222222222222222222222222222222222222".to_string());
+        let mut claim = base.clone();
+        claim.claim_type = 2;
+        let mut tier = base.clone();
+        tier.confidence_tier = 1;
+        let mut tx = base.clone();
+        tx.source_tx_hash = Some("0xab".to_string());
+        for changed in [&wallet, &claim, &tier, &tx] {
+            assert_ne!(base.binding_message(), changed.binding_message());
+            // The legacy message does not see these fields; that is the gap v2 closes.
+            assert_eq!(base.canonical_message(), changed.canonical_message());
+        }
+        // Address case is not significant for an EVM wallet.
+        let mut upper = base.clone();
+        upper.evm_wallet = Some("0X1111111111111111111111111111111111111111".to_string());
+        assert_eq!(base.binding_message(), upper.binding_message());
+    }
+
+    #[test]
+    fn v2_signature_breaks_when_wallet_is_swapped() {
+        let mut p = signed("chrononode:dormancy:v2");
+        assert!(p.verify_chrononode_signature().is_ok());
+        p.evm_wallet = Some("0x2222222222222222222222222222222222222222".to_string());
+        assert!(p.verify_chrononode_signature().is_err());
+    }
+
+    #[test]
+    fn policy_requires_pinned_key() {
+        let empty = AttestPolicy::new(&[], false, None, false).unwrap();
+        assert!(empty.verify_proof(&signed("chrononode:dormancy:v2")).is_err());
+
+        let stranger = SigningKey::from_bytes(&[3u8; 32]);
+        let mut p = proof("chrononode:dormancy:v2");
+        p.signer_pubkey = Some(hex::encode(stranger.verifying_key().to_bytes()));
+        p.signature = Some(hex::encode(stranger.sign(&p.binding_message()).to_bytes()));
+        assert!(p.verify_chrononode_signature().is_ok(), "signature itself is valid");
+        assert!(
+            policy(false, None, false).verify_proof(&p).is_err(),
+            "but the key is not pinned"
+        );
+
+        assert!(policy(false, None, false).verify_proof(&signed("chrononode:dormancy:v2")).is_ok());
+    }
+
+    #[test]
+    fn policy_refuses_v1_unless_allowed() {
+        let v1 = signed("chrononode:dormancy:v1");
+        assert!(policy(false, None, false).verify_proof(&v1).is_err());
+        assert!(policy(true, None, false).verify_proof(&v1).is_ok());
+    }
+
+    #[test]
+    fn policy_rejects_bad_trusted_key_config() {
+        assert!(AttestPolicy::new(&["zz".to_string()], false, None, false).is_err());
+        assert!(AttestPolicy::new(&["ab".repeat(31)], false, None, false).is_err());
+        assert!(AttestPolicy::new(&trusted(), false, None, true).is_err(), "PQ required, no key");
+    }
+
+    #[test]
+    fn pinned_keys_merge_trusted_list_and_operator_allowlist() {
+        let a = "11".repeat(32);
+        let b = "22".repeat(32);
+        let cfg = OracleConfig {
+            trusted_chrononode_pubkeys: vec![a.clone()],
+            oracle_signer_pubkeys: vec![format!("0x{}", b.to_uppercase()), a.clone()],
+            ..Default::default()
+        };
+        assert_eq!(pinned_signer_keys(&cfg, None).unwrap(), vec![a.clone(), b.clone()]);
+        // The env allowlist replaces oracle_signer_pubkeys, not trusted_chrononode_pubkeys.
+        let c = "33".repeat(32);
+        assert_eq!(pinned_signer_keys(&cfg, Some(&format!(" {} ,", c))).unwrap(), vec![a, c]);
+        assert!(pinned_signer_keys(&cfg, Some("zz")).is_err());
+    }
+
+    #[test]
+    fn submit_check_passes_for_own_attestation() {
+        let pol = policy(false, None, false);
+        let att = pol.sign(signed("chrononode:dormancy:v2"), &baals_key(), 10, [1u8; 32]).unwrap();
+        let own = baals_key().verifying_key().to_bytes();
+        assert!(pol.verify_for_submit(&att, &own).is_ok());
+    }
+
+    #[test]
+    fn submit_check_catches_tampering() {
+        let pol = policy(false, None, false);
+        let own = baals_key().verifying_key().to_bytes();
+        let att = pol.sign(signed("chrononode:dormancy:v2"), &baals_key(), 10, [1u8; 32]).unwrap();
+
+        let mut wallet = att.clone();
+        wallet.proof.evm_wallet = Some("0x2222222222222222222222222222222222222222".to_string());
+        assert!(pol.verify_for_submit(&wallet, &own).is_err());
+
+        let mut claim = att.clone();
+        claim.proof.claim_type = 2;
+        assert!(pol.verify_for_submit(&claim, &own).is_err());
+
+        let mut old = att.clone();
+        old.baals_binding_signature = None;
+        assert!(pol.verify_for_submit(&old, &own).is_err());
+
+        let other = SigningKey::from_bytes(&[5u8; 32]).verifying_key().to_bytes();
+        assert!(pol.verify_for_submit(&att, &other).is_err(), "not this node's key");
+    }
+
+    #[test]
+    fn v1_attestation_with_binding_signature_still_blocks_wallet_swap() {
+        // Even while v1 proofs are allowed, BaaLS's own binding signature fixes the
+        // wallet at attest time, so a later edit to stored data is caught at submit.
+        let pol = policy(true, None, false);
+        let own = baals_key().verifying_key().to_bytes();
+        let att = pol.sign(signed("chrononode:dormancy:v1"), &baals_key(), 10, [1u8; 32]).unwrap();
+        assert!(pol.verify_for_submit(&att, &own).is_ok());
+        let mut swapped = att.clone();
+        swapped.proof.evm_wallet = Some("0x2222222222222222222222222222222222222222".to_string());
+        assert!(pol.verify_for_submit(&swapped, &own).is_err());
+    }
+
+    #[test]
+    fn pq_key_is_deterministic_and_round_trips() {
+        let a = PqAttestKey::from_seed(&[42u8; 32]);
+        let b = PqAttestKey::from_seed(&[42u8; 32]);
+        assert_eq!(a.public_key_hex(), b.public_key_hex());
+        assert_eq!(a.public_key_hex().len(), ml_dsa_65::PK_LEN * 2);
+        let sig = a.sign(b"hello").unwrap();
+        assert_eq!(sig.len(), ml_dsa_65::SIG_LEN);
+        assert!(verify_pq_signature(&a.public_key_hex(), b"hello", &hex::encode(&sig)).is_ok());
+        assert!(verify_pq_signature(&a.public_key_hex(), b"hellp", &hex::encode(&sig)).is_err());
+    }
+
+    #[test]
+    fn hybrid_attestation_verifies_and_rejects_bad_pq_signature() {
+        let pol = policy(false, Some(PqAttestKey::from_seed(&[42u8; 32])), true);
+        let own = baals_key().verifying_key().to_bytes();
+        let att = pol.sign(signed("chrononode:dormancy:v2"), &baals_key(), 10, [1u8; 32]).unwrap();
+        assert_eq!(att.pq_scheme.as_deref(), Some(PQ_SCHEME_ML_DSA_65));
+        assert!(pol.verify_for_submit(&att, &own).is_ok());
+
+        let mut bad = att.clone();
+        let mut sig = hex::decode(bad.pq_signature.as_deref().unwrap()).unwrap();
+        sig[0] ^= 1;
+        bad.pq_signature = Some(hex::encode(sig));
+        assert!(pol.verify_for_submit(&bad, &own).is_err());
+
+        let mut missing = att.clone();
+        missing.pq_signature = None;
+        assert!(pol.verify_for_submit(&missing, &own).is_err(), "PQ is required");
+
+        let other = PqAttestKey::from_seed(&[43u8; 32]);
+        let mut foreign = att.clone();
+        foreign.pq_pubkey = Some(other.public_key_hex());
+        foreign.pq_signature = Some(hex::encode(other.sign(&att.proof.binding_message()).unwrap()));
+        assert!(pol.verify_for_submit(&foreign, &own).is_err(), "not this node's PQ key");
+    }
 }

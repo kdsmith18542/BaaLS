@@ -16,6 +16,11 @@ This runbook closes plan items `K.8` and `L.6`.
   - `EVMSubmitter` (Phase K oracle submissions)
   - `RelayWatcher` (Phase L bridge relay)
 - The old key mapped to `0x201624cBa366250D08bCdA95e6eF64151687A447`; the replacement maps to `0x01DDa2030eb2FD5864131aaf9e4e2853fc1eB6Bc`.
+- The relay watcher can now use its own key (`relay.evm_private_key_env`). The replacement
+  above is still one key for both roles. Next, split it into **two** keys: the oracle key
+  keeps `DORMANCY_ORACLE_ROLE` on `LegacyClaimRegistry` only, and a new relay key gets
+  `RELAY_MINTER_ROLE` on `RewardDistributor` only. Then set `oracle.require_split_keys = true`.
+  See `docs/RELAYER_KEY_HARDENING.md`.
 
 Not covered here:
 - Ed25519 consensus key rotation (`baalsd admin rotate-consensus-key`)

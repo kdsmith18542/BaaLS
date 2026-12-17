@@ -146,7 +146,8 @@ Canonical API routes are under `/api/v1/*` with legacy aliases preserved.
 - `POST /api/v1/oracle/attest` verifies the ChronoNode ed25519 signature against the
   `signer_pubkey` carried in the proof. Set `oracle.oracle_signer_pubkeys` in config or
   `BAALS_ORACLE_SIGNER_PUBKEYS` (comma-separated 32-byte hex keys) to pin the allowed operator
-  key(s); an empty allowlist logs a warning and accepts any valid proof-internal signer.
+  key(s). These keys are pinned together with `oracle.trusted_chrononode_pubkeys`; with no
+  pinned key at all the endpoint refuses every proof (see docs/RELAYER_KEY_HARDENING.md).
 
 ## WebSocket API Notes
 

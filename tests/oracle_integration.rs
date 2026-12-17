@@ -235,7 +235,7 @@ mod phase_k_oracle_tests {
             amoy_rpc: "https://rpc-amoy.polygon.technology/".to_string(),
             evm_private_key_env: "BAALS_EVM_PRIVATE_KEY".to_string(),
             evm_chain_id: 421614,
-            oracle_signer_pubkeys: Vec::new(),
+            ..Default::default()
         };
 
         // EVMSubmitter::new reads key from the env var; without it set, returns None
