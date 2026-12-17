@@ -38,7 +38,7 @@ aes-gcm = "0.10"
 pbkdf2 = "0.12"
 zeroize = "1.7"
 # Pure-Rust ML-DSA (FIPS 204) for the post-quantum co-signature on oracle attestations
-fips204 = "0.5"
+fips204 = "0.5.1"
 dirs = "5.0"
 log = "0.4"
 sysinfo = "0.33"
