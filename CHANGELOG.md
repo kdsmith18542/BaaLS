@@ -2,6 +2,11 @@
 
 ## [0.1.0] — Unreleased (pre-production)
 
+### Added (2026-12-17 ChronoNode proof host functions)
+- Pure contract host functions `baals_chrono_verify_proof`, `baals_chrono_verify_range` and
+  `baals_json_query`: contracts verify caller-supplied ChronoNode block proofs against a pinned
+  checkpoint signer and read JSON fields deterministically (`src/chrono_host.rs`).
+
 ### Changed (2026-12-17 open transaction submission)
 - `POST /api/v1/transactions` accepts signed transactions from any client without an admin JWT,
   so wallets and tools can deploy (`ContractDeploy`) and call contracts on a remote node. The

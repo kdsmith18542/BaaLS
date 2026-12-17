@@ -802,6 +802,155 @@ impl<S: Storage> BaaLSContractEngine<S> {
             )
             .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
 
+        /// Reads `len` bytes (at most `max`) at `ptr` from guest memory.
+        fn read_guest(
+            caller: &Caller<'_, HostState>,
+            mem: &wasmtime::Memory,
+            ptr: i32,
+            len: i32,
+            max: usize,
+        ) -> Option<Vec<u8>> {
+            let len = checked_len(len, max)?;
+            if ptr < 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; len];
+            mem.read(caller, ptr as usize, &mut buf).ok()?;
+            Some(buf)
+        }
+
+        // baals_chrono_verify_proof(proof_ptr, proof_len, data_ptr, data_len, signer_ptr) -> i32
+        // 1 when the ChronoNode block proof is valid, its checkpoint is signed
+        // by the 32-byte key at signer_ptr, and `data` names its block (raw
+        // hash bytes or hex); 0 otherwise; -1 on a memory or fuel error.
+        linker
+            .func_wrap(
+                "env",
+                "baals_chrono_verify_proof",
+                |mut caller: Caller<'_, HostState>,
+                 proof_ptr: i32,
+                 proof_len: i32,
+                 data_ptr: i32,
+                 data_len: i32,
+                 signer_ptr: i32|
+                 -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return -1;
+                    };
+                    let (Some(proof), Some(data), Some(signer)) = (
+                        read_guest(&caller, &mem, proof_ptr, proof_len, 256 * 1024),
+                        read_guest(&caller, &mem, data_ptr, data_len, 1024),
+                        read_guest(&caller, &mem, signer_ptr, 32, 32),
+                    ) else {
+                        return -1;
+                    };
+                    if !consume_host_fuel(&mut caller, 3_000 + proof.len() as u64 / 8) {
+                        return -1;
+                    }
+                    let signer: [u8; 32] = signer.try_into().expect("read 32 bytes");
+                    i32::from(crate::chrono_host::verify_block_proof(&proof, &data, &signer))
+                },
+            )
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
+        // baals_chrono_verify_range(proofs_ptr, proofs_len, chain_ptr, chain_len, from, to, signer_ptr) -> i32
+        // 1 when the proofs cover every height of from..=to (at most 1000) on
+        // the chain exactly once, each valid and signed by the pinned key.
+        linker
+            .func_wrap(
+                "env",
+                "baals_chrono_verify_range",
+                |mut caller: Caller<'_, HostState>,
+                 proofs_ptr: i32,
+                 proofs_len: i32,
+                 chain_ptr: i32,
+                 chain_len: i32,
+                 from: i64,
+                 to: i64,
+                 signer_ptr: i32|
+                 -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return -1;
+                    };
+                    let (Some(proofs), Some(chain), Some(signer)) = (
+                        read_guest(&caller, &mem, proofs_ptr, proofs_len, 4 * 1024 * 1024),
+                        read_guest(&caller, &mem, chain_ptr, chain_len, 256),
+                        read_guest(&caller, &mem, signer_ptr, 32, 32),
+                    ) else {
+                        return -1;
+                    };
+                    let (Ok(from), Ok(to)) = (u64::try_from(from), u64::try_from(to)) else {
+                        return 0;
+                    };
+                    let span = to.saturating_sub(from).saturating_add(1);
+                    let fuel = 3_000u64
+                        .saturating_add(proofs.len() as u64 / 8)
+                        .saturating_add(span.min(1_000).saturating_mul(2_000));
+                    if !consume_host_fuel(&mut caller, fuel) {
+                        return -1;
+                    }
+                    let Ok(chain) = std::str::from_utf8(&chain) else {
+                        return 0;
+                    };
+                    let signer: [u8; 32] = signer.try_into().expect("read 32 bytes");
+                    i32::from(crate::chrono_host::verify_range(&proofs, chain, from, to, &signer))
+                },
+            )
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
+        // baals_json_query(json_ptr, json_len, op, arg_ptr, arg_len, out_ptr, out_cap) -> i32
+        // Bytes written to out_ptr; -1 when the JSON does not have the
+        // expected shape or nothing matches; -2 when out_cap is too small
+        // (nothing is written); -3 on a memory or fuel error. Ops are
+        // `chrono_host::JsonOp`.
+        linker
+            .func_wrap(
+                "env",
+                "baals_json_query",
+                |mut caller: Caller<'_, HostState>,
+                 json_ptr: i32,
+                 json_len: i32,
+                 op: i32,
+                 arg_ptr: i32,
+                 arg_len: i32,
+                 out_ptr: i32,
+                 out_cap: i32|
+                 -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return -3;
+                    };
+                    let (Some(json), Some(arg)) = (
+                        read_guest(&caller, &mem, json_ptr, json_len, 1024 * 1024),
+                        read_guest(&caller, &mem, arg_ptr, arg_len, 1024),
+                    ) else {
+                        return -3;
+                    };
+                    if !consume_host_fuel(&mut caller, 500 + json.len() as u64 / 16) {
+                        return -3;
+                    }
+                    let Some(op) = crate::chrono_host::JsonOp::from_code(op) else {
+                        return -1;
+                    };
+                    let Some(out) = crate::chrono_host::json_query(&json, op, &arg) else {
+                        return -1;
+                    };
+                    let Some(cap) = checked_len(out_cap, usize::MAX) else {
+                        return -3;
+                    };
+                    if out.len() > cap {
+                        return -2;
+                    }
+                    if out_ptr < 0 || mem.write(&mut caller, out_ptr as usize, &out).is_err() {
+                        return -3;
+                    }
+                    out.len() as i32
+                },
+            )
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
         // baals_verify_signature(pubkey_ptr, pubkey_len, msg_ptr, msg_len, sig_ptr, sig_len) -> 0=invalid, 1=valid
         linker
             .func_wrap(

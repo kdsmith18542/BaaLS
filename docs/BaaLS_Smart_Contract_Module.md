@@ -145,7 +145,16 @@ baals_get_call_value() -> i64: The native value sent with the current call.
 
 baals_transfer_value(recipient_ptr: u32, recipient_len: u32, amount: i64) -> i32: Sends `amount` from this contract to the 32-byte wallet public key at `recipient_ptr`. Returns 0, or -1 when the call is read-only, the amount is not positive, the recipient is not a valid key, or the contract cannot cover it.
 
-Event Emission:
+ChronoNode Proofs and JSON:
+
+Contracts cannot fetch ChronoNode data while blocks are applied, because every node must compute the same result. The caller fetches the data (a block, a checkpoint, a `chrononode-proof-v1` block proof) and passes it in as call arguments; the contract checks it with these pure host functions. A proof counts only if its checkpoint is signed by a signer key the contract pins, so a caller cannot forge a self-consistent proof.
+
+baals_chrono_verify_proof(proof_ptr: u32, proof_len: u32, data_ptr: u32, data_len: u32, signer_ptr: u32) -> i32: 1 when the proof JSON (an object, a JSON string holding one, or `{"proof": ...}`) has a valid Merkle path to its checkpoint root, the root is signed by the 32-byte ed25519 key at `signer_ptr`, and `data` names the proof's block (the raw hash bytes or its hex). 0 otherwise; -1 on a memory or fuel error.
+
+baals_chrono_verify_range(proofs_ptr: u32, proofs_len: u32, chain_ptr: u32, chain_len: u32, from: i64, to: i64, signer_ptr: u32) -> i32: 1 when the proofs (a JSON array) cover every height of `from..=to` (at most 1000) on the chain exactly once, each valid and signed by the pinned key. 0 otherwise; -1 on a memory or fuel error.
+
+baals_json_query(json_ptr: u32, json_len: u32, op: i32, arg_ptr: u32, arg_len: u32, out_ptr: u32, out_cap: u32) -> i32: Reads from a JSON document. Ops: 0 the first event whose `event_type` (or `type`) is `arg`, from an events array or an object's `events`, as compact JSON; 1 and 2 the transactions whose `sender`/`from` (1) or `recipient`/`to` (2) equals `arg` as hex (case and `0x` ignored), as a compact JSON array; 3 a top-level string field's UTF-8 bytes; 4 a top-level unsigned integer field as 8 bytes little-endian. Returns the bytes written; -1 when the input is not of that shape or nothing matches; -2 when `out_cap` is too small (nothing written); -3 on a memory or fuel error.
+
 
 baals_emit_event(topic_ptr: u32, topic_len: u32, data_ptr: u32, data_len: u32): Emits a log event. Events of a call that succeeds in a block are stored and broadcast on the WebSocket `contracts` channel.
 

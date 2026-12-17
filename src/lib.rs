@@ -14,6 +14,9 @@
 pub mod any_storage;
 /// Configuration system (TOML-based)
 pub mod checkpoint;
+
+/// Pure ChronoNode proof and JSON functions behind contract host functions.
+pub mod chrono_host;
 /// CLI subcommand handlers
 pub mod cli;
 pub mod config;
