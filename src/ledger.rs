@@ -63,17 +63,172 @@ pub struct TransactionExecutionResult {
     pub error_message: Option<String>,
 }
 
+/// A contract event emitted by a transaction in the last applied block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmittedContractEvent {
+    pub contract_id: ContractId,
+    pub topic: Vec<u8>,
+    pub data: Vec<u8>,
+    pub tx_hash: [u8; 32],
+    pub block_height: u64,
+}
+
+/// Balance changes of one contract call, staged before they are written.
+#[derive(Debug, Default)]
+struct StagedValue {
+    accounts: HashMap<PublicKey, Account>,
+    /// Value sent back to the transaction's own sender, whose balance the
+    /// ledger tracks separately.
+    sender_credit: u64,
+}
+
 pub struct Ledger<S: Storage, C: ContractEngine> {
     storage: Arc<S>,
     contract_engine: Arc<C>,
     fee_policy: Arc<RwLock<FeePolicy>>,
+    /// Contract events from the most recently applied block, for broadcast.
+    block_events: std::sync::Mutex<Vec<EmittedContractEvent>>,
 }
 
 impl<S: Storage, C: ContractEngine> Ledger<S, C> {
     #[allow(dead_code)]
     const MAX_FUTURE_BLOCK_TIMESTAMP_SECONDS: u64 = 10;
     pub fn new(storage: Arc<S>, contract_engine: Arc<C>) -> Self {
-        Ledger { storage, contract_engine, fee_policy: Arc::new(RwLock::new(FeePolicy::default())) }
+        Ledger {
+            storage,
+            contract_engine,
+            fee_policy: Arc::new(RwLock::new(FeePolicy::default())),
+            block_events: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Takes the contract events of the most recently applied block.
+    pub fn take_block_events(&self) -> Vec<EmittedContractEvent> {
+        std::mem::take(&mut *self.block_events.lock().unwrap())
+    }
+
+    /// Loads an account for staging: already staged, else this block's cache,
+    /// else committed storage.
+    fn staged_account<'a>(
+        &self,
+        staged: &'a mut HashMap<PublicKey, Account>,
+        cache: &HashMap<PublicKey, Account>,
+        pk: PublicKey,
+    ) -> Result<Option<&'a mut Account>, LedgerError> {
+        use std::collections::hash_map::Entry;
+        match staged.entry(pk) {
+            Entry::Occupied(entry) => Ok(Some(entry.into_mut())),
+            Entry::Vacant(entry) => {
+                let account = match cache.get(&pk) {
+                    Some(account) => Some(account.clone()),
+                    None => self.storage.get_account(&pk)?,
+                };
+                Ok(account.map(|account| entry.insert(account)))
+            }
+        }
+    }
+
+    /// Stages a successful call's value movements: `call_value` from the
+    /// transaction sender to the called contract, then each contract transfer
+    /// in order. The inner `Err` is a reason to fail the call (a transfer the
+    /// paying contract cannot cover, or a missing recipient contract).
+    fn stage_call_value(
+        &self,
+        tx_sender: &PublicKey,
+        called: &ContractId,
+        call_value: u64,
+        transfers: &[crate::types::ValueTransfer],
+        cache: &HashMap<PublicKey, Account>,
+    ) -> Result<Result<StagedValue, String>, LedgerError> {
+        fn add(account: &mut Account, amount: u64) -> Result<(), String> {
+            let balance =
+                account.balance().checked_add(amount).ok_or("balance overflow".to_string())?;
+            match account {
+                Account::Wallet { balance: b, .. } | Account::Contract { balance: b, .. } => {
+                    *b = balance
+                }
+            }
+            Ok(())
+        }
+
+        let mut staged = StagedValue::default();
+        if call_value > 0 {
+            let pk = contract_account_public_key(called);
+            match self.staged_account(&mut staged.accounts, cache, pk)? {
+                Some(account) => {
+                    if let Err(e) = add(account, call_value) {
+                        return Ok(Err(e));
+                    }
+                }
+                None => {
+                    return Ok(Err(format!(
+                        "contract {} not found",
+                        hex::encode(called.to_bytes())
+                    )))
+                }
+            }
+        }
+        for transfer in transfers {
+            let from_pk = contract_account_public_key(&transfer.from);
+            let Some(payer) = self.staged_account(&mut staged.accounts, cache, from_pk)? else {
+                return Ok(Err(format!(
+                    "paying contract {} not found",
+                    hex::encode(transfer.from.to_bytes())
+                )));
+            };
+            let Some(remaining) = payer.balance().checked_sub(transfer.amount) else {
+                return Ok(Err(format!(
+                    "contract {} cannot cover a transfer of {} (balance {})",
+                    hex::encode(transfer.from.to_bytes()),
+                    transfer.amount,
+                    payer.balance()
+                )));
+            };
+            match payer {
+                Account::Wallet { balance, .. } | Account::Contract { balance, .. } => {
+                    *balance = remaining
+                }
+            }
+            match &transfer.to {
+                crate::types::Address::Wallet(pk) if pk == tx_sender => {
+                    staged.sender_credit = match staged.sender_credit.checked_add(transfer.amount) {
+                        Some(v) => v,
+                        None => return Ok(Err("balance overflow".to_string())),
+                    };
+                }
+                crate::types::Address::Wallet(pk) => {
+                    if !staged.accounts.contains_key(pk)
+                        && !cache.contains_key(pk)
+                        && self.storage.get_account(pk)?.is_none()
+                    {
+                        staged.accounts.insert(*pk, Account::Wallet { balance: 0, nonce: 0 });
+                    }
+                    let account = self
+                        .staged_account(&mut staged.accounts, cache, *pk)?
+                        .expect("wallet staged above");
+                    if let Err(e) = add(account, transfer.amount) {
+                        return Ok(Err(e));
+                    }
+                }
+                crate::types::Address::Contract(cid) => {
+                    let pk = contract_account_public_key(cid);
+                    match self.staged_account(&mut staged.accounts, cache, pk)? {
+                        Some(account) => {
+                            if let Err(e) = add(account, transfer.amount) {
+                                return Ok(Err(e));
+                            }
+                        }
+                        None => {
+                            return Ok(Err(format!(
+                                "recipient contract {} not found",
+                                hex::encode(cid.to_bytes())
+                            )))
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Ok(staged))
     }
 
     fn make_contract_code_key(contract_id: &ContractId) -> Vec<u8> {
@@ -265,6 +420,7 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
         let mut touched_accounts = HashSet::new();
         let mut touched_contracts = HashSet::new();
         let mut sender_cache: HashMap<PublicKey, Account> = HashMap::new();
+        let mut emitted_events: Vec<EmittedContractEvent> = Vec::new();
         let _current_chain_state = self.storage.get_chain_state()?.ok_or(LedgerError::NotFound)?;
         let fee_policy = self.fee_policy();
         let block_signer = Self::block_signer_public_key(block);
@@ -422,6 +578,13 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
                                             event_key.as_bytes().to_vec(),
                                             data.clone(),
                                         ));
+                                        emitted_events.push(EmittedContractEvent {
+                                            contract_id: deploy_result.contract_id.clone(),
+                                            topic: topic.clone(),
+                                            data: data.clone(),
+                                            tx_hash: tx.hash,
+                                            block_height: block.index,
+                                        });
                                     }
                                 }
                                 let code_hash: [u8; 32] =
@@ -501,141 +664,170 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
                         ) {
                             Ok(result) => {
                                 gas_used = gas_used.saturating_add(result.gas_used);
+                                let mut continue_after_call = true;
 
-                                // Now commit the value transfer (call succeeded)
-                                if transfer_val > 0 {
+                                // Stage every balance change of this call (the call's
+                                // own value, then the contract's transfers in
+                                // execution order) before writing anything, so a
+                                // transfer that cannot be covered fails the whole
+                                // call with no partial effects.
+                                let staged = match self.stage_call_value(
+                                    &tx.sender,
+                                    contract_id,
+                                    transfer_val,
+                                    &result.side_effects.value_transfers,
+                                    &sender_cache,
+                                )? {
+                                    Ok(staged) => staged,
+                                    Err(reason) => {
+                                        warn!("[LEDGER] Contract call failed: {}", reason);
+                                        tx_status.success = false;
+                                        tx_status.error_message =
+                                            Some(format!("Contract call failed: {}", reason));
+                                        continue_after_call = false;
+                                        StagedValue::default()
+                                    }
+                                };
+                                if continue_after_call {
                                     sender_balance = sender_balance
                                         .checked_sub(transfer_val)
+                                        .and_then(|b| b.checked_add(staged.sender_credit))
                                         .ok_or(LedgerError::StateTransition(
                                             StateTransitionError::Overflow,
                                         ))?;
-
-                                    let contract_account_pk =
-                                        contract_account_public_key(contract_id);
-                                    let mut contract_account = self
-                                        .storage
-                                        .get_account(&contract_account_pk)?
-                                        .ok_or(LedgerError::ContractNotFound(hex::encode(
-                                            contract_id.to_bytes(),
-                                        )))?;
-
-                                    let new_contract_balance = contract_account
-                                        .balance()
-                                        .checked_add(transfer_val)
-                                        .ok_or(LedgerError::StateTransition(
-                                            StateTransitionError::Overflow,
-                                        ))?;
-
-                                    if let Account::Contract { balance, .. } = &mut contract_account
-                                    {
-                                        *balance = new_contract_balance;
-                                    }
-
-                                    batch.ops.push(StorageOperation::PutAccount(
-                                        contract_account_pk.to_bytes().to_vec(),
-                                        bincode::serialize(&contract_account)?,
-                                    ));
-                                    sender_cache.insert(contract_account_pk, contract_account);
-                                    touched_contracts.insert(contract_account_pk.to_bytes());
-                                }
-
-                                // Merge contract side effects into block batch
-                                for (target_contract_id, updates) in
-                                    &result.side_effects.storage_updates
-                                {
-                                    for (key, val) in &updates.writes {
-                                        let full_key = format!(
-                                            "state:{}:{}",
-                                            hex::encode(target_contract_id.to_bytes()),
-                                            hex::encode(key)
-                                        );
-                                        batch.ops.push(StorageOperation::PutContractStorage(
-                                            full_key.as_bytes().to_vec(),
-                                            val.clone(),
-                                        ));
-                                    }
-                                    for key in &updates.deletes {
-                                        let full_key = format!(
-                                            "state:{}:{}",
-                                            hex::encode(target_contract_id.to_bytes()),
-                                            hex::encode(key)
-                                        );
-                                        batch.ops.push(StorageOperation::DeleteContractStorage(
-                                            full_key.as_bytes().to_vec(),
-                                        ));
-                                    }
-                                    touched_contracts.insert(
-                                        contract_account_public_key(target_contract_id).to_bytes(),
-                                    );
-                                }
-                                for (target_contract_id, events) in &result.side_effects.events {
-                                    for (topic, data) in events {
-                                        let event_key = format!(
-                                            "event:{}:{}:{}",
-                                            hex::encode(target_contract_id.to_bytes()),
-                                            hex::encode(topic),
-                                            hex::encode(tx.hash)
-                                        );
-                                        batch.ops.push(StorageOperation::PutContractEvent(
-                                            event_key.as_bytes().to_vec(),
-                                            data.clone(),
-                                        ));
-                                    }
-                                }
-
-                                // Recompute storage roots for contracts touched by this call.
-                                // This includes the primary called contract even if no writes were
-                                // emitted during execution, keeping account root metadata aligned
-                                // with on-disk contract state.
-                                let mut contracts_requiring_root_update: HashSet<ContractId> =
-                                    HashSet::new();
-                                contracts_requiring_root_update.insert(contract_id.clone());
-                                contracts_requiring_root_update
-                                    .extend(result.side_effects.storage_updates.keys().cloned());
-
-                                for target_contract_id in contracts_requiring_root_update {
-                                    let contract_account_pk =
-                                        contract_account_public_key(&target_contract_id);
-                                    if let Some(mut contract_account) =
-                                        self.storage.get_account(&contract_account_pk)?
-                                    {
-                                        let mut all_kvs: HashMap<Vec<u8>, Vec<u8>> = self
-                                            .storage
-                                            .contract_storage_read_all(&target_contract_id)?
-                                            .into_iter()
-                                            .collect();
-
-                                        if let Some(updates) = result
-                                            .side_effects
-                                            .storage_updates
-                                            .get(&target_contract_id)
-                                        {
-                                            for (key, val) in &updates.writes {
-                                                all_kvs.insert(key.clone(), val.clone());
-                                            }
-                                            for key in &updates.deletes {
-                                                all_kvs.remove(key);
-                                            }
-                                        }
-
-                                        let mut smt = SparseMerkleTree::new();
-                                        for (key, val) in &all_kvs {
-                                            let smt_key: [u8; 32] = Sha256::digest(key).into();
-                                            smt.insert(smt_key, val.clone());
-                                        }
-                                        let new_storage_root = smt.root();
-
-                                        if let Account::Contract { storage_root_hash, .. } =
-                                            &mut contract_account
-                                        {
-                                            *storage_root_hash = new_storage_root;
-                                        }
-
+                                    for (pk, account) in staged.accounts {
                                         batch.ops.push(StorageOperation::PutAccount(
-                                            contract_account_pk.to_bytes().to_vec(),
-                                            bincode::serialize(&contract_account)?,
+                                            pk.to_bytes().to_vec(),
+                                            bincode::serialize(&account)?,
                                         ));
-                                        sender_cache.insert(contract_account_pk, contract_account);
+                                        if matches!(account, Account::Contract { .. }) {
+                                            touched_contracts.insert(pk.to_bytes());
+                                        } else {
+                                            touched_accounts.insert(pk.to_bytes());
+                                        }
+                                        sender_cache.insert(pk, account);
+                                    }
+                                }
+
+                                if continue_after_call {
+                                    // Merge contract side effects into block batch
+                                    for (target_contract_id, updates) in
+                                        &result.side_effects.storage_updates
+                                    {
+                                        for (key, val) in &updates.writes {
+                                            let full_key = format!(
+                                                "state:{}:{}",
+                                                hex::encode(target_contract_id.to_bytes()),
+                                                hex::encode(key)
+                                            );
+                                            batch.ops.push(StorageOperation::PutContractStorage(
+                                                full_key.as_bytes().to_vec(),
+                                                val.clone(),
+                                            ));
+                                        }
+                                        for key in &updates.deletes {
+                                            let full_key = format!(
+                                                "state:{}:{}",
+                                                hex::encode(target_contract_id.to_bytes()),
+                                                hex::encode(key)
+                                            );
+                                            batch.ops.push(
+                                                StorageOperation::DeleteContractStorage(
+                                                    full_key.as_bytes().to_vec(),
+                                                ),
+                                            );
+                                        }
+                                        touched_contracts.insert(
+                                            contract_account_public_key(target_contract_id)
+                                                .to_bytes(),
+                                        );
+                                    }
+                                    for (target_contract_id, events) in &result.side_effects.events
+                                    {
+                                        for (topic, data) in events {
+                                            let event_key = format!(
+                                                "event:{}:{}:{}",
+                                                hex::encode(target_contract_id.to_bytes()),
+                                                hex::encode(topic),
+                                                hex::encode(tx.hash)
+                                            );
+                                            batch.ops.push(StorageOperation::PutContractEvent(
+                                                event_key.as_bytes().to_vec(),
+                                                data.clone(),
+                                            ));
+                                            emitted_events.push(EmittedContractEvent {
+                                                contract_id: target_contract_id.clone(),
+                                                topic: topic.clone(),
+                                                data: data.clone(),
+                                                tx_hash: tx.hash,
+                                                block_height: block.index,
+                                            });
+                                        }
+                                    }
+
+                                    // Recompute storage roots for contracts touched by this call.
+                                    // This includes the primary called contract even if no writes were
+                                    // emitted during execution, keeping account root metadata aligned
+                                    // with on-disk contract state.
+                                    let mut contracts_requiring_root_update: HashSet<ContractId> =
+                                        HashSet::new();
+                                    contracts_requiring_root_update.insert(contract_id.clone());
+                                    contracts_requiring_root_update.extend(
+                                        result.side_effects.storage_updates.keys().cloned(),
+                                    );
+
+                                    for target_contract_id in contracts_requiring_root_update {
+                                        let contract_account_pk =
+                                            contract_account_public_key(&target_contract_id);
+                                        // Cache first: this block may already have
+                                        // changed the balance (e.g. the call's value).
+                                        let existing = match sender_cache.get(&contract_account_pk)
+                                        {
+                                            Some(account) => Some(account.clone()),
+                                            None => {
+                                                self.storage.get_account(&contract_account_pk)?
+                                            }
+                                        };
+                                        if let Some(mut contract_account) = existing {
+                                            let mut all_kvs: HashMap<Vec<u8>, Vec<u8>> = self
+                                                .storage
+                                                .contract_storage_read_all(&target_contract_id)?
+                                                .into_iter()
+                                                .collect();
+
+                                            if let Some(updates) = result
+                                                .side_effects
+                                                .storage_updates
+                                                .get(&target_contract_id)
+                                            {
+                                                for (key, val) in &updates.writes {
+                                                    all_kvs.insert(key.clone(), val.clone());
+                                                }
+                                                for key in &updates.deletes {
+                                                    all_kvs.remove(key);
+                                                }
+                                            }
+
+                                            let mut smt = SparseMerkleTree::new();
+                                            for (key, val) in &all_kvs {
+                                                let smt_key: [u8; 32] = Sha256::digest(key).into();
+                                                smt.insert(smt_key, val.clone());
+                                            }
+                                            let new_storage_root = smt.root();
+
+                                            if let Account::Contract { storage_root_hash, .. } =
+                                                &mut contract_account
+                                            {
+                                                *storage_root_hash = new_storage_root;
+                                            }
+
+                                            batch.ops.push(StorageOperation::PutAccount(
+                                                contract_account_pk.to_bytes().to_vec(),
+                                                bincode::serialize(&contract_account)?,
+                                            ));
+                                            sender_cache
+                                                .insert(contract_account_pk, contract_account);
+                                        }
                                     }
                                 }
                             }
@@ -988,6 +1180,7 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
         // 6. Commit Batch (captures rollback log before applying for reorg support)
         self.storage.apply_batch_with_rollback(batch, &block.hash, block.index)?;
         info!("[LEDGER] Block {} applied atomically", block.index);
+        *self.block_events.lock().unwrap() = emitted_events;
 
         // 7. Apply any pending ValidatorSetChange that becomes effective at this height
         let pending_key = format!("pending_vs:{}", block.index);

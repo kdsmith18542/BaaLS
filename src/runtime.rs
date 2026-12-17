@@ -339,6 +339,34 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
         *self.event_sender.lock().unwrap() = Some(sender);
     }
 
+    /// Broadcasts a block the ledger just applied: the block, each included
+    /// transaction, then the contract events its transactions emitted.
+    fn broadcast_applied_block(&self, block: &crate::types::Block) {
+        use crate::ws_server::ChainEvent;
+        self.broadcast_event(ChainEvent::NewBlock {
+            hash: crate::types::format_hex(&block.hash),
+            height: block.index,
+            timestamp: block.timestamp,
+            tx_count: block.transactions.len(),
+        });
+        for tx in &block.transactions {
+            self.broadcast_event(ChainEvent::Transaction {
+                tx_hash: crate::types::format_hex(&tx.hash),
+                status: "included".to_string(),
+                block_hash: crate::types::format_hex(&block.hash),
+            });
+        }
+        for event in self.ledger.take_block_events() {
+            self.broadcast_event(ChainEvent::ContractEvent {
+                contract_id: hex::encode(event.contract_id.to_bytes()),
+                topic: hex::encode(&event.topic),
+                data: hex::encode(&event.data),
+                tx_hash: hex::encode(event.tx_hash),
+                block_height: event.block_height,
+            });
+        }
+    }
+
     fn broadcast_event(&self, event: crate::ws_server::ChainEvent) {
         if let Some(sender) = self.event_sender.lock().unwrap().as_ref() {
             let _ = sender.send(event);
@@ -1027,19 +1055,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
 
         processing_result?;
 
-        self.broadcast_event(crate::ws_server::ChainEvent::NewBlock {
-            hash: crate::types::format_hex(&new_block.hash),
-            height: new_block.index,
-            timestamp: new_block.timestamp,
-            tx_count: new_block.transactions.len(),
-        });
-        for tx in &new_block.transactions {
-            self.broadcast_event(crate::ws_server::ChainEvent::Transaction {
-                tx_hash: crate::types::format_hex(&tx.hash),
-                status: "included".to_string(),
-                block_hash: crate::types::format_hex(&new_block.hash),
-            });
-        }
+        self.broadcast_applied_block(&new_block);
 
         // Reload chain state from storage after block application
         if let Ok(Some(new_state)) = self.storage.get_chain_state() {
@@ -1496,19 +1512,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
             self.ledger.validate_block(block)?;
             self.ledger.apply_block(block)?;
 
-            self.broadcast_event(crate::ws_server::ChainEvent::NewBlock {
-                hash: crate::types::format_hex(&block.hash),
-                height: block.index,
-                timestamp: block.timestamp,
-                tx_count: block.transactions.len(),
-            });
-            for tx in &block.transactions {
-                self.broadcast_event(crate::ws_server::ChainEvent::Transaction {
-                    tx_hash: crate::types::format_hex(&tx.hash),
-                    status: "included".to_string(),
-                    block_hash: crate::types::format_hex(&block.hash),
-                });
-            }
+            self.broadcast_applied_block(block);
 
             if let Ok(Some(new_state)) = self.storage.get_chain_state() {
                 expected_prev_hash = new_state.latest_block_hash;
@@ -1689,19 +1693,7 @@ impl<S: Storage + 'static, C: ConsensusEngine + 'static, Y: SyncLayer + 'static>
             match self.ledger.apply_block(block) {
                 Ok(()) => {
                     *self.sync_pause_until.lock().unwrap() = None;
-                    self.broadcast_event(crate::ws_server::ChainEvent::NewBlock {
-                        hash: crate::types::format_hex(&block.hash),
-                        height: block.index,
-                        timestamp: block.timestamp,
-                        tx_count: block.transactions.len(),
-                    });
-                    for tx in &block.transactions {
-                        self.broadcast_event(crate::ws_server::ChainEvent::Transaction {
-                            tx_hash: crate::types::format_hex(&tx.hash),
-                            status: "included".to_string(),
-                            block_hash: crate::types::format_hex(&block.hash),
-                        });
-                    }
+                    self.broadcast_applied_block(block);
                     log::info!("[APPLY] Applied block #{} OK", block.index);
                     if let Ok(Some(new_state)) = self.storage.get_chain_state() {
                         debug!(

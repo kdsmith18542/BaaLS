@@ -178,6 +178,7 @@ pub fn handle_contract(
                 gas_limit,
                 0,
                 now,
+                0,
             ) {
                 Ok((output, gas_used, side_effects)) => {
                     let logs = side_effects

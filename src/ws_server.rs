@@ -6,20 +6,42 @@ use tokio::sync::broadcast;
 const CHANNEL_BLOCKS: &str = "blocks";
 const CHANNEL_TRANSACTIONS: &str = "transactions";
 const CHANNEL_MEMPOOL: &str = "mempool";
+const CHANNEL_CONTRACTS: &str = "contracts";
 
 #[derive(Clone, Debug, Serialize)]
 pub enum ChainEvent {
-    NewBlock { hash: String, height: u64, timestamp: u64, tx_count: usize },
-    Transaction { tx_hash: String, status: String, block_hash: String },
-    Mempool { tx_hash: String, mempool_size: usize },
-    ContractEvent { contract_id: String, topic: String, data: String },
+    NewBlock {
+        hash: String,
+        height: u64,
+        timestamp: u64,
+        tx_count: usize,
+    },
+    Transaction {
+        tx_hash: String,
+        status: String,
+        block_hash: String,
+    },
+    Mempool {
+        tx_hash: String,
+        mempool_size: usize,
+    },
+    /// An event a contract emitted in a transaction of a newly applied block.
+    /// `contract_id`, `topic`, `data` and `tx_hash` are lowercase hex.
+    ContractEvent {
+        contract_id: String,
+        topic: String,
+        data: String,
+        tx_hash: String,
+        block_height: u64,
+    },
 }
 
 impl ChainEvent {
     fn channel(&self) -> &'static str {
         match self {
             Self::NewBlock { .. } => CHANNEL_BLOCKS,
-            Self::Transaction { .. } | Self::ContractEvent { .. } => CHANNEL_TRANSACTIONS,
+            Self::Transaction { .. } => CHANNEL_TRANSACTIONS,
+            Self::ContractEvent { .. } => CHANNEL_CONTRACTS,
             Self::Mempool { .. } => CHANNEL_MEMPOOL,
         }
     }
@@ -59,6 +81,7 @@ fn parse_channel(channel: &str) -> Option<&'static str> {
         CHANNEL_BLOCKS => Some(CHANNEL_BLOCKS),
         CHANNEL_TRANSACTIONS => Some(CHANNEL_TRANSACTIONS),
         CHANNEL_MEMPOOL => Some(CHANNEL_MEMPOOL),
+        CHANNEL_CONTRACTS => Some(CHANNEL_CONTRACTS),
         _ => None,
     }
 }
@@ -269,7 +292,29 @@ mod tests {
         assert_eq!(parse_channel("blocks"), Some("blocks"));
         assert_eq!(parse_channel("transactions"), Some("transactions"));
         assert_eq!(parse_channel("mempool"), Some("mempool"));
+        assert_eq!(parse_channel("contracts"), Some("contracts"));
         assert_eq!(parse_channel("unknown"), None);
+    }
+
+    #[test]
+    fn contract_events_go_to_the_contracts_channel() {
+        let event = ChainEvent::ContractEvent {
+            contract_id: "ab".repeat(32),
+            topic: "646570".to_string(),
+            data: "e803000000000000".to_string(),
+            tx_hash: "cd".repeat(32),
+            block_height: 7,
+        };
+        assert_eq!(event.channel(), "contracts");
+        let frame = serde_json::to_value(WsEventMessage {
+            message_type: "event",
+            channel: event.channel(),
+            event: &event,
+        })
+        .unwrap();
+        assert_eq!(frame["channel"], "contracts");
+        assert_eq!(frame["event"]["ContractEvent"]["topic"], "646570");
+        assert_eq!(frame["event"]["ContractEvent"]["block_height"], 7);
     }
 
     #[tokio::test]

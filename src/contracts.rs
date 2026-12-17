@@ -1,6 +1,7 @@
 use crate::storage::Storage;
 use crate::types::{
-    ContractExecutionSideEffects, ContractId, PublicKey, StorageUpdateSet, TransactionSignature,
+    contract_account_public_key, Address, ContractExecutionSideEffects, ContractId, PublicKey,
+    StorageUpdateSet, TransactionSignature, ValueTransfer,
 };
 use ed25519_dalek::Signature as Ed25519Signature;
 use log::{debug, info, warn};
@@ -292,6 +293,14 @@ struct HostState {
     permissions: ContractPermissions,
     sync_subcall_side_effects: ContractExecutionSideEffects,
     engine_ptr: *const (),
+    /// Native value sent with this call (`baals_get_call_value`).
+    call_value: u64,
+    /// Value this contract may still send: its balance at the start of the
+    /// call plus `call_value`, minus transfers made so far. The ledger
+    /// re-checks every transfer against current balances when it applies them.
+    spendable: u64,
+    /// Outgoing transfers, in order, including those made by sub-calls.
+    value_transfers: Vec<ValueTransfer>,
 }
 
 // ─── Contract Engine ───
@@ -391,8 +400,15 @@ impl<S: Storage> BaaLSContractEngine<S> {
         gas_limit: u64,
         block_index: u64,
         block_timestamp: u64,
+        call_value: u64,
     ) -> Result<WasmResult, ContractError> {
         let module = self.get_or_compile_module(contract_id, wasm_bytes)?;
+        let contract_balance = storage
+            .get_account(&contract_account_public_key(contract_id))
+            .ok()
+            .flatten()
+            .map(|account| account.balance())
+            .unwrap_or(0);
 
         let engine = module.engine();
 
@@ -423,6 +439,9 @@ impl<S: Storage> BaaLSContractEngine<S> {
             permissions: ContractPermissions::all(),
             sync_subcall_side_effects: ContractExecutionSideEffects::default(),
             engine_ptr: self as *const _ as *const (),
+            call_value,
+            spendable: contract_balance.saturating_add(call_value),
+            value_transfers: Vec::new(),
         };
 
         let mut store = Store::new(engine, host_state);
@@ -510,6 +529,7 @@ impl<S: Storage> BaaLSContractEngine<S> {
                     let entry = side_effects.events.entry(sub_contract_id).or_default();
                     entry.extend(sub_events);
                 }
+                side_effects.value_transfers = std::mem::take(&mut host_state.value_transfers);
 
                 Ok((result_data, gas_used, side_effects))
             }
@@ -1001,7 +1021,14 @@ impl<S: Storage> BaaLSContractEngine<S> {
                     let block_timestamp = state.block_timestamp;
                     let subcall_caller = state.contract_id.to_bytes();
                     let read_only = state.read_only;
-                    let _native_value = if value < 0 { 0 } else { value as u64 };
+                    if value < 0 {
+                        return -1;
+                    }
+                    let native_value = value as u64;
+                    if native_value > state.spendable {
+                        return -1;
+                    }
+                    let payer = state.contract_id.clone();
                     let _ = state;
 
                     if callee.len() != 32 {
@@ -1035,6 +1062,7 @@ impl<S: Storage> BaaLSContractEngine<S> {
                         available_gas,
                         block_index,
                         block_timestamp,
+                        native_value,
                     );
 
                     match subcall {
@@ -1045,6 +1073,17 @@ impl<S: Storage> BaaLSContractEngine<S> {
                             let state = caller.data_mut();
                             let call_idx = state.inter_contract_results.len() as i32;
                             state.inter_contract_results.push(result_data);
+                            // The value reaches the callee before anything the
+                            // callee itself sends on.
+                            if native_value > 0 {
+                                state.spendable -= native_value;
+                                state.value_transfers.push(ValueTransfer {
+                                    from: payer,
+                                    to: Address::Contract(callee_id.clone()),
+                                    amount: native_value,
+                                });
+                            }
+                            state.value_transfers.extend(sub_side_effects.value_transfers);
 
                             for (sub_contract_id, sub_storage_updates) in
                                 sub_side_effects.storage_updates
@@ -1081,6 +1120,62 @@ impl<S: Storage> BaaLSContractEngine<S> {
                             -1
                         }
                     }
+                },
+            )
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
+        // baals_get_call_value() -> i64: native value sent with this call.
+        linker
+            .func_wrap("env", "baals_get_call_value", |caller: Caller<'_, HostState>| -> i64 {
+                i64::try_from(caller.data().call_value).unwrap_or(i64::MAX)
+            })
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
+        // baals_transfer_value(recipient_ptr, recipient_len, amount: i64) -> i32
+        // Sends native value from this contract to a 32-byte wallet public
+        // key. Returns 0 on success, -1 if the call is read-only, the amount
+        // is not positive, the recipient is invalid or the contract cannot
+        // cover it. Applied by the ledger only if the whole call succeeds.
+        linker
+            .func_wrap(
+                "env",
+                "baals_transfer_value",
+                |mut caller: Caller<'_, HostState>,
+                 recipient_ptr: i32,
+                 recipient_len: i32,
+                 amount: i64|
+                 -> i32 {
+                    if recipient_len != 32 || recipient_ptr < 0 || amount <= 0 {
+                        return -1;
+                    }
+                    let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
+                        Some(m) => m,
+                        None => return -1,
+                    };
+                    let mut recipient = [0u8; 32];
+                    if mem.read(&caller, recipient_ptr as usize, &mut recipient).is_err() {
+                        return -1;
+                    }
+                    if !consume_host_fuel(&mut caller, 2_000) {
+                        return -1;
+                    }
+                    let recipient = match PublicKey::from_bytes(&recipient) {
+                        Ok(pk) => pk,
+                        Err(_) => return -1,
+                    };
+                    let amount = amount as u64;
+                    let state = caller.data_mut();
+                    if state.read_only || amount > state.spendable {
+                        return -1;
+                    }
+                    state.spendable -= amount;
+                    let from = state.contract_id.clone();
+                    state.value_transfers.push(ValueTransfer {
+                        from,
+                        to: Address::Wallet(recipient),
+                        amount,
+                    });
+                    0
                 },
             )
             .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
@@ -1239,6 +1334,7 @@ impl<S: Storage> WasmRuntime for BaaLSContractEngine<S> {
             gas_limit,
             block_index,
             block_timestamp,
+            0,
         )
     }
 
@@ -1353,6 +1449,7 @@ impl<S: Storage + 'static> ContractEngine for BaaLSContractEngine<S> {
                     storage,
                     false,
                     gas_limit,
+                    0,
                     0,
                     0,
                 ) {
@@ -1493,8 +1590,6 @@ impl<S: Storage + 'static> ContractEngine for BaaLSContractEngine<S> {
             }
         }
 
-        let _ = value; // value transfer handled by ledger
-
         let caller_bytes = caller.to_bytes();
         let (result, gas_used, side_effects) = self.execute_wasm_contract(
             &wasm_bytes,
@@ -1507,6 +1602,7 @@ impl<S: Storage + 'static> ContractEngine for BaaLSContractEngine<S> {
             gas_limit.max(21_000),
             block_index,
             block_timestamp,
+            value.unwrap_or(0),
         )?;
 
         let execution_result = ContractExecutionResult {
@@ -1556,6 +1652,7 @@ impl<S: Storage + 'static> ContractEngine for BaaLSContractEngine<S> {
             self.resource_limits.gas_limit,
             block_index,
             block_timestamp,
+            0,
         )?;
         Ok(result)
     }
@@ -1612,6 +1709,7 @@ impl<S: Storage + 'static> ContractEngine for BaaLSContractEngine<S> {
             storage,
             true, // read-only
             estimate_gas,
+            0,
             0,
             0,
         ) {

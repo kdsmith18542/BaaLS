@@ -62,7 +62,7 @@ The following major historical gaps are resolved in the current tree:
 - Block hash uses transaction Merkle root
 - Contract deploy supports `init_payload`
 - WASI block context parameters are wired
-- `baals_call_contract` includes value parameter
+- `baals_call_contract` includes value parameter, and the value moves (2026-12-16)
 - Config block time is wired into consensus/runtime
 - Block overflow transaction rejection is enforced
 - Auto-block threshold bypass behavior removed

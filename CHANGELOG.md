@@ -2,6 +2,14 @@
 
 ## [0.1.0] — Unreleased (pre-production)
 
+### Added (2026-12-16 contract value and events)
+- Contract calls move native value: a `ContractCall`'s `value` now reaches the called contract, `baals_call_contract` moves its `value` argument to the callee, and the new `baals_transfer_value` host function pays a wallet. `baals_get_call_value` reads the value received. All of a call's transfers apply only if it succeeds, and the ledger re-checks each against balances changed earlier in the block.
+- Contract events are broadcast on a new WebSocket channel, `contracts`, after each applied block (produced or received from peers), with the contract id, topic, data, transaction hash and block height.
+- Tests in `tests/contract_value_and_events.rs`.
+
+### Fixed (2026-12-16)
+- A contract's storage-root update after a call read its account from committed storage, dropping balance changes made earlier in the same block.
+
 ### Added (2026-05-19 completeness pass)
 - Canonical HTTP API namespace support under `/api/v1/*` with backward-compatible legacy route aliases.
 - API endpoint contract smoke tests in `tests/cli_lifecycle.rs`.

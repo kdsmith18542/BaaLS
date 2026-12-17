@@ -167,6 +167,7 @@ pub fn handle_dev(
                 1_000_000,
                 0,
                 now,
+                0,
             ) {
                 Ok((output, gas_used, side_effects)) => {
                     let logs = side_effects

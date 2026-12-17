@@ -148,7 +148,10 @@ Canonical API routes are under `/api/v1/*` with legacy aliases preserved.
 - Clients subscribe/unsubscribe using:
   - `{"type":"subscribe","channel":"blocks"}`
   - `{"type":"unsubscribe","channel":"blocks"}`
-- Supported channels: `blocks`, `transactions`, `mempool`.
+- Supported channels: `blocks`, `transactions`, `mempool`, `contracts`.
+- `contracts` carries every event a contract emits in an applied block, after that block's
+  `blocks` and `transactions` events:
+  `{"ContractEvent":{"contract_id":"<hex>","topic":"<hex>","data":"<hex>","tx_hash":"<hex>","block_height":N}}`.
 - Event frames use envelope: `{"type":"event","channel":"...","event":{...}}`.
 
 ## Project Web (baals.network)

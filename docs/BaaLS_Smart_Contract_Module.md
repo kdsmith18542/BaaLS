@@ -137,9 +137,17 @@ baals_call_contract(contract_id_ptr: u32, contract_id_len: u32, method_ptr: u32,
 
 baals_read_call_result(ptr: u32, len_cap: u32) -> u32: Reads the result of a previous baals_call_contract into memory.
 
+Native Value:
+
+A `ContractCall` transaction's `value` moves from the sender to the called contract. A contract can send value on with `baals_call_contract`'s `value` argument, or pay a wallet with `baals_transfer_value`. A contract may spend at most its balance at the start of the call plus the value it received. Transfers apply in execution order and only if the whole call succeeds. The ledger checks each one again against balances already changed earlier in the block, and fails the call if one cannot be covered.
+
+baals_get_call_value() -> i64: The native value sent with the current call.
+
+baals_transfer_value(recipient_ptr: u32, recipient_len: u32, amount: i64) -> i32: Sends `amount` from this contract to the 32-byte wallet public key at `recipient_ptr`. Returns 0, or -1 when the call is read-only, the amount is not positive, the recipient is not a valid key, or the contract cannot cover it.
+
 Event Emission:
 
-baals_emit_event(topic_ptr: u32, topic_len: u32, data_ptr: u32, data_len: u32): Emits a log event that can be observed off-chain.
+baals_emit_event(topic_ptr: u32, topic_len: u32, data_ptr: u32, data_len: u32): Emits a log event. Events of a call that succeeds in a block are stored and broadcast on the WebSocket `contracts` channel.
 
 Error/Revert:
 

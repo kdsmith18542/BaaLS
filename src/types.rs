@@ -208,10 +208,24 @@ pub struct StorageUpdateSet {
 /// One contract event: (topic, data).
 pub type ContractEvent = (Vec<u8>, Vec<u8>);
 
+/// Native value a contract sends during execution, applied by the ledger in
+/// order after the call succeeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueTransfer {
+    /// Contract whose balance pays.
+    pub from: ContractId,
+    /// Wallet or contract that receives the value.
+    pub to: Address,
+    pub amount: u64,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ContractExecutionSideEffects {
     pub storage_updates: std::collections::HashMap<ContractId, StorageUpdateSet>,
     pub events: std::collections::HashMap<ContractId, Vec<ContractEvent>>,
+    /// Outgoing native transfers in execution order.
+    #[serde(default)]
+    pub value_transfers: Vec<ValueTransfer>,
 }
 
 impl ContractExecutionSideEffects {
@@ -229,7 +243,7 @@ impl ContractExecutionSideEffects {
         if !events.is_empty() {
             events_map.insert(contract_id, events);
         }
-        Self { storage_updates, events: events_map }
+        Self { storage_updates, events: events_map, value_transfers: Vec::new() }
     }
 }
 
