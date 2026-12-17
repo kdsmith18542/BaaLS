@@ -36,6 +36,8 @@ So a leaked key could mint up to whatever the hub's own caps allow, on both path
 ### 1. Pinned ChronoNode signers
 
 `oracle.trusted_chrononode_pubkeys` lists the ChronoNode operator keys (hex ed25519).
+Keys in master's `oracle.oracle_signer_pubkeys` (or `BAALS_ORACLE_SIGNER_PUBKEYS`, which
+replaces that list) are pinned too, so either name works.
 `POST /api/v1/oracle/attest` refuses every proof when the list is empty, and refuses
 proofs signed by any key not on it.
 
