@@ -446,6 +446,153 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
             .and_then(|hex| Self::decode_public_key_hex(hex))
     }
 
+    /// Approvals a validator-set change needs: the set's stored quorum or a strict majority of
+    /// its signers, whichever is larger, and never more than the number of signers.
+    pub fn validator_set_change_threshold(set: &crate::types::ValidatorSet) -> usize {
+        let majority = set.signers.len() / 2 + 1;
+        set.quorum.max(majority).min(set.signers.len()).max(1)
+    }
+
+    /// Identifies one proposed change to one specific validator set, so approvals for the same
+    /// change can be counted together and approvals collected against an older set never count
+    /// toward a change of the current one.
+    fn validator_set_change_id(
+        current: &[PublicKey],
+        added: &[PublicKey],
+        removed: &[PublicKey],
+        effective_height: u64,
+    ) -> String {
+        fn sorted_hex(keys: &[PublicKey]) -> Vec<String> {
+            let mut v: Vec<String> = keys.iter().map(|pk| hex::encode(pk.to_bytes())).collect();
+            v.sort();
+            v.dedup();
+            v
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"baals-validator-set-change-v1");
+        for (label, keys) in [("current", current), ("added", added), ("removed", removed)] {
+            hasher.update(label.as_bytes());
+            for k in sorted_hex(keys) {
+                hasher.update(k.as_bytes());
+                hasher.update(b",");
+            }
+            hasher.update(b";");
+        }
+        hasher.update(effective_height.to_be_bytes());
+        hex::encode(hasher.finalize())
+    }
+
+    /// Apply one `ValidatorSetChange` transaction.
+    ///
+    /// * Before any validator set exists, only a block signer of this chain (the verified
+    ///   producer of this block, or a key in the stored authorized-signer list) may create the
+    ///   first set. A change gossiped by a peer from any other key is refused.
+    /// * Once a set exists, each current validator approves a change by sending the same
+    ///   change (same added, removed and effective height). The change is queued only when
+    ///   [`Self::validator_set_change_threshold`] distinct current validators have approved it.
+    ///
+    /// The outer `Result` carries storage errors; the inner one is the transaction outcome
+    /// (`Ok(log line)` or `Err(reason)` for a failed receipt).
+    fn process_validator_set_change(
+        &self,
+        tx: &crate::types::Transaction,
+        block: &Block,
+        block_signer: Option<&PublicKey>,
+        added: &[PublicKey],
+        removed: &[PublicKey],
+        effective_height: u64,
+    ) -> Result<Result<String, String>, LedgerError> {
+        if effective_height <= block.index {
+            return Ok(Err(format!(
+                "ValidatorSetChange effective height {} is not after block {}",
+                effective_height, block.index
+            )));
+        }
+
+        let current = self.storage.get_validator_set()?.filter(|set| !set.signers.is_empty());
+
+        let mut new_signers: Vec<PublicKey> =
+            current.as_ref().map(|set| set.signers.clone()).unwrap_or_default();
+        for pk in added {
+            if !new_signers.contains(pk) {
+                new_signers.push(*pk);
+            }
+        }
+        new_signers.retain(|pk| !removed.contains(pk));
+        if new_signers.is_empty() {
+            return Ok(Err("ValidatorSetChange would leave the validator set empty".to_string()));
+        }
+
+        let pending = match current {
+            None => {
+                // Bootstrap: no set yet. Only this chain's block signers may create it.
+                let is_block_signer = block_signer == Some(&tx.sender)
+                    || self.storage.get_authorized_signers()?.contains(&tx.sender);
+                if !is_block_signer {
+                    return Ok(Err("ValidatorSetChange before a validator set exists must come \
+                         from a block signer of this chain"
+                        .to_string()));
+                }
+                let quorum = new_signers.len() / 2 + 1;
+                crate::types::ValidatorSet { signers: new_signers, quorum, effective_height }
+            }
+            Some(set) => {
+                if !set.signers.contains(&tx.sender) {
+                    return Ok(Err(
+                        "ValidatorSetChange sender is not a current validator".to_string()
+                    ));
+                }
+                let required = Self::validator_set_change_threshold(&set);
+                let change_id =
+                    Self::validator_set_change_id(&set.signers, added, removed, effective_height);
+                let votes_key = format!("vs_votes:{}", change_id);
+                let mut approvals: Vec<String> =
+                    match self.storage.get_storage_metadata(&votes_key)? {
+                        Some(json) => serde_json::from_str(&json).unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                let sender_hex = hex::encode(tx.sender.to_bytes());
+                if !approvals.contains(&sender_hex) {
+                    approvals.push(sender_hex);
+                }
+                // Only keys still in the current set count (defensive; the id already binds it).
+                approvals.retain(|hex_pk| {
+                    set.signers.iter().any(|pk| hex::encode(pk.to_bytes()) == *hex_pk)
+                });
+                let json = serde_json::to_string(&approvals).map_err(|e| {
+                    LedgerError::StorageError(crate::storage::StorageError::IndexError(
+                        e.to_string(),
+                    ))
+                })?;
+                self.storage.set_storage_metadata(&votes_key, &json)?;
+                if approvals.len() < required {
+                    return Ok(Ok(format!(
+                        "ValidatorSetChange approval recorded: {}/{} for change effective at \
+                         height {}",
+                        approvals.len(),
+                        required,
+                        effective_height
+                    )));
+                }
+                let quorum = set.quorum.clamp(1, new_signers.len());
+                crate::types::ValidatorSet { signers: new_signers, quorum, effective_height }
+            }
+        };
+
+        // Persist pending change via metadata — survives crash, read on next block
+        let key = format!("pending_vs:{}", effective_height);
+        let json = serde_json::to_string(&pending).map_err(|e| {
+            LedgerError::StorageError(crate::storage::StorageError::IndexError(e.to_string()))
+        })?;
+        self.storage.set_storage_metadata(&key, &json)?;
+        Ok(Ok(format!(
+            "Queued ValidatorSetChange: +{} -{}  effective at height {}",
+            added.len(),
+            removed.len(),
+            effective_height
+        )))
+    }
+
     pub fn apply_block(&self, block: &Block) -> Result<(), LedgerError> {
         info!("[LEDGER] Applying block {}...", block.index);
 
@@ -889,51 +1036,22 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
                         warn!("[LEDGER] {}", reason);
                         tx_status.success = false;
                         tx_status.error_message = Some(reason);
-                    } else if self.storage.get_validator_set()?.is_some_and(|set| {
-                        !set.signers.is_empty() && !set.signers.contains(&tx.sender)
-                    }) {
-                        // Only a current signer may change the set; this also
-                        // covers transactions gossiped by peers.
-                        let reason =
-                            "ValidatorSetChange sender is not a current validator".to_string();
-                        warn!("[LEDGER] {}", reason);
-                        tx_status.success = false;
-                        tx_status.error_message = Some(reason);
                     } else {
-                        // Build the pending ValidatorSet from current + changes
-                        let current = self.storage.get_validator_set()?.unwrap_or_else(|| {
-                            crate::types::ValidatorSet {
-                                signers: vec![],
-                                quorum: 1,
-                                effective_height: 0,
-                            }
-                        });
-                        let mut new_signers = current.signers.clone();
-                        for pk in added {
-                            if !new_signers.contains(pk) {
-                                new_signers.push(*pk);
+                        match self.process_validator_set_change(
+                            tx,
+                            block,
+                            block_signer.as_ref(),
+                            added,
+                            removed,
+                            *effective_height,
+                        )? {
+                            Ok(note) => info!("[LEDGER] {}", note),
+                            Err(reason) => {
+                                warn!("[LEDGER] {}", reason);
+                                tx_status.success = false;
+                                tx_status.error_message = Some(reason);
                             }
                         }
-                        new_signers.retain(|pk| !removed.contains(pk));
-                        let pending = crate::types::ValidatorSet {
-                            signers: new_signers,
-                            quorum: current.quorum,
-                            effective_height: *effective_height,
-                        };
-                        // Persist pending change via metadata — survives crash, read on next block
-                        let key = format!("pending_vs:{}", effective_height);
-                        let json = serde_json::to_string(&pending).map_err(|e| {
-                            LedgerError::StorageError(crate::storage::StorageError::IndexError(
-                                e.to_string(),
-                            ))
-                        })?;
-                        self.storage.set_storage_metadata(&key, &json)?;
-                        info!(
-                            "[LEDGER] Queued ValidatorSetChange: +{} -{}  effective at height {}",
-                            added.len(),
-                            removed.len(),
-                            effective_height
-                        );
                     }
                 }
             }
