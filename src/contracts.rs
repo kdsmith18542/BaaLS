@@ -1273,6 +1273,107 @@ impl<S: Storage> BaaLSContractEngine<S> {
             )
             .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
 
+        // baals_view_contract(callee_ptr, callee_len, method_ptr, method_len,
+        //                     args_ptr, args_len, out_ptr, out_cap) -> i32
+        // Runs another contract's method read-only (no storage writes, nested
+        // calls or value; its events and other side effects are discarded)
+        // and copies its output to `out_ptr`. Returns the output length,
+        // -2 if it exceeds `out_cap` (nothing written) or -1 on any failure,
+        // including the callee reverting. Allowed from read-only calls too.
+        linker
+            .func_wrap(
+                "env",
+                "baals_view_contract",
+                |mut caller: Caller<'_, HostState>,
+                 callee_ptr: i32,
+                 callee_len: i32,
+                 method_ptr: i32,
+                 method_len: i32,
+                 args_ptr: i32,
+                 args_len: i32,
+                 out_ptr: i32,
+                 out_cap: i32|
+                 -> i32 {
+                    let mem = match caller.get_export("memory").and_then(|e| e.into_memory()) {
+                        Some(m) => m,
+                        None => return -1,
+                    };
+                    if callee_len != 32 || out_ptr < 0 || out_cap < 0 {
+                        return -1;
+                    }
+                    let method_len = match checked_len(method_len, 1024 * 1024) {
+                        Some(n) => n,
+                        None => return -1,
+                    };
+                    let args_len = match checked_len(args_len, 1024 * 1024) {
+                        Some(n) => n,
+                        None => return -1,
+                    };
+                    let mut callee = [0u8; 32];
+                    let mut method = vec![0u8; method_len];
+                    let mut args = vec![0u8; args_len];
+                    if callee_ptr < 0
+                        || mem.read(&caller, callee_ptr as usize, &mut callee).is_err()
+                        || mem.read(&caller, method_ptr as usize, &mut method).is_err()
+                        || mem.read(&caller, args_ptr as usize, &mut args).is_err()
+                    {
+                        return -1;
+                    }
+                    if !consume_host_fuel(&mut caller, 1000) {
+                        return -1;
+                    }
+                    let state = caller.data();
+                    if !state.permissions.call_contracts {
+                        return -1;
+                    }
+                    let engine_ptr = state.engine_ptr;
+                    let storage_ref = state.storage.clone_storage();
+                    let block_index = state.block_index;
+                    let block_timestamp = state.block_timestamp;
+                    let view_caller = state.contract_id.to_bytes();
+                    let _ = state;
+
+                    let callee_id = ContractId::from_bytes(&callee);
+                    let callee_method = String::from_utf8_lossy(&method).to_string();
+                    let parsed_args: Vec<Vec<u8>> =
+                        bincode::deserialize(&args).unwrap_or_else(|_| vec![args.to_vec()]);
+                    let callee_wasm = match storage_ref.get_contract_code(&callee_id) {
+                        Ok(Some(code)) => code,
+                        _ => return -1,
+                    };
+                    let available_gas = caller.get_fuel().unwrap_or_default();
+                    let engine_ref = unsafe { &*(engine_ptr as *const BaaLSContractEngine<S>) };
+                    let view = engine_ref.execute_wasm_contract(
+                        &callee_wasm,
+                        &callee_method,
+                        &parsed_args,
+                        &view_caller,
+                        &callee_id,
+                        &*storage_ref,
+                        true,
+                        available_gas,
+                        block_index,
+                        block_timestamp,
+                        0,
+                    );
+                    let (output, sub_gas_used) = match view {
+                        Ok((output, sub_gas_used, _discarded)) => (output, sub_gas_used),
+                        Err(_) => return -1,
+                    };
+                    if !consume_host_fuel(&mut caller, sub_gas_used) {
+                        return -1;
+                    }
+                    if output.len() > out_cap as usize || output.len() > i32::MAX as usize {
+                        return -2;
+                    }
+                    if mem.write(&mut caller, out_ptr as usize, &output).is_err() {
+                        return -1;
+                    }
+                    output.len() as i32
+                },
+            )
+            .map_err(|e| ContractError::HostFunctionError(e.to_string()))?;
+
         // baals_get_call_value() -> i64: native value sent with this call.
         linker
             .func_wrap("env", "baals_get_call_value", |caller: Caller<'_, HostState>| -> i64 {

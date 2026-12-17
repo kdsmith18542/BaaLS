@@ -2,6 +2,11 @@
 
 ## [0.1.0] — Unreleased (pre-production)
 
+### Added (2026-12-17 read-only contract views)
+- `baals_view_contract` host function: a contract runs another contract's method read-only (no
+  storage writes, nested calls or value; side effects discarded) and receives its output, so
+  compilers can offer typed return values without reentrancy into state-changing code.
+
 ### Added (2026-12-17 ChronoNode proof host functions)
 - Pure contract host functions `baals_chrono_verify_proof`, `baals_chrono_verify_range` and
   `baals_json_query`: contracts verify caller-supplied ChronoNode block proofs against a pinned

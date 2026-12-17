@@ -145,6 +145,16 @@ baals_get_call_value() -> i64: The native value sent with the current call.
 
 baals_transfer_value(recipient_ptr: u32, recipient_len: u32, amount: i64) -> i32: Sends `amount` from this contract to the 32-byte wallet public key at `recipient_ptr`. Returns 0, or -1 when the call is read-only, the amount is not positive, the recipient is not a valid key, or the contract cannot cover it.
 
+Read-Only Views:
+
+- `baals_view_contract(callee_ptr, callee_len, method_ptr, method_len, args_ptr, args_len, out_ptr, out_cap) -> i32`
+  runs `method` on the 32-byte contract id `callee` read-only, with the same
+  bincode `Vec<Vec<u8>>` arguments as `baals_call_contract`. The callee cannot
+  write storage, call contracts or move value, and its events are discarded.
+  Returns the output length after copying it to `out_ptr`, `-2` if the output
+  is longer than `out_cap` (nothing is written), or `-1` on any failure,
+  including the callee reverting. It is allowed from read-only calls.
+
 ChronoNode Proofs and JSON:
 
 Contracts cannot fetch ChronoNode data while blocks are applied, because every node must compute the same result. The caller fetches the data (a block, a checkpoint, a `chrononode-proof-v1` block proof) and passes it in as call arguments; the contract checks it with these pure host functions. A proof counts only if its checkpoint is signed by a signer key the contract pins, so a caller cannot forge a self-consistent proof.
