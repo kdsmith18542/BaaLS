@@ -199,8 +199,18 @@ fn test_cli_node_lifecycle_start_status_stop() {
         http_request("POST", api_host.as_str(), "/api/v1/transactions", Some("{}"), &[])
             .expect("POST /api/v1/transactions");
     assert_eq!(
-        tx_submit_status, 401,
-        "mutating endpoint should require a JWT Authorization header"
+        tx_submit_status, 400,
+        "signed transactions need no JWT: an invalid payload fails validation"
+    );
+
+    // Avoid triggering per-IP burst limits in the test server.
+    std::thread::sleep(Duration::from_millis(1100));
+    let (account_create_status, _) =
+        http_request("POST", api_host.as_str(), "/api/v1/accounts", Some("{}"), &[])
+            .expect("POST /api/v1/accounts");
+    assert_eq!(
+        account_create_status, 401,
+        "operator endpoints should require a JWT Authorization header"
     );
 
     // Avoid triggering per-IP burst limits in the test server.

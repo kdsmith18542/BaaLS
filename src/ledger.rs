@@ -889,6 +889,16 @@ impl<S: Storage, C: ContractEngine> Ledger<S, C> {
                         warn!("[LEDGER] {}", reason);
                         tx_status.success = false;
                         tx_status.error_message = Some(reason);
+                    } else if self.storage.get_validator_set()?.is_some_and(|set| {
+                        !set.signers.is_empty() && !set.signers.contains(&tx.sender)
+                    }) {
+                        // Only a current signer may change the set; this also
+                        // covers transactions gossiped by peers.
+                        let reason =
+                            "ValidatorSetChange sender is not a current validator".to_string();
+                        warn!("[LEDGER] {}", reason);
+                        tx_status.success = false;
+                        tx_status.error_message = Some(reason);
                     } else {
                         // Build the pending ValidatorSet from current + changes
                         let current = self.storage.get_validator_set()?.unwrap_or_else(|| {

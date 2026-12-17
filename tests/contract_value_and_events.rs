@@ -322,3 +322,33 @@ fn value_reaches_a_contract_whose_code_was_stored_without_an_account() {
     assert_eq!(chain.contract_balance(&vault), 100);
     assert_eq!(chain.balance(&payee()), 300);
 }
+
+#[test]
+fn only_a_current_validator_can_change_the_validator_set() {
+    let mut chain = Chain::new(10_000);
+    let validator = payee();
+    chain
+        .storage
+        .put_validator_set(&ValidatorSet {
+            signers: vec![validator],
+            quorum: 1,
+            effective_height: 0,
+        })
+        .unwrap();
+    let change = chain.tx(
+        Address::Wallet(chain.sender),
+        TransactionPayload::ValidatorSetChange {
+            added: vec![chain.sender],
+            removed: vec![],
+            effective_height: 100,
+        },
+    );
+    let receipt = chain.apply(vec![change]).remove(0);
+    assert!(!receipt.success);
+    assert!(
+        receipt.error_message.as_deref().unwrap_or("").contains("not a current validator"),
+        "{:?}",
+        receipt.error_message
+    );
+    assert!(chain.storage.get_storage_metadata("pending_vs:100").unwrap().is_none());
+}

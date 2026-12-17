@@ -261,7 +261,9 @@ GET    /health (or /api/v1/health) Health check
 
 **Authentication:**
 - Required for mutating endpoints: short-lived Bearer JWT from `POST /auth/token`
-- Mutating endpoints are restricted to loopback clients
+- Mutating endpoints are restricted to loopback clients, except signed transaction submission
+  (`POST /api/v1/transactions`), which any client may use; validator-set changes there still need
+  the operator's loopback JWT
 - Read-only endpoints do not require a token
 - Rate limiting is enforced per remote IP address
 

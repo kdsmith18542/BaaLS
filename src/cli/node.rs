@@ -674,9 +674,7 @@ fn spawn_health_server(
                     let is_mutating_endpoint = request.method() == &Method::Post
                         && matches!(
                             request_url_str,
-                            "/tx/submit"
-                                | "/api/v1/transactions"
-                                | "/account"
+                            "/account"
                                 | "/api/v1/accounts"
                                 | "/contract/deploy"
                                 | "/api/v1/contracts/deploy"
@@ -911,11 +909,27 @@ fn spawn_health_server(
                     {
                         let mut body = String::new();
                         let _ = request.as_reader().read_to_string(&mut body);
+                        // Signed transactions are open to any client: the
+                        // runtime checks signature, chain id, nonce, gas and
+                        // balance. Validator-set changes stay operator-only.
+                        let operator = is_loopback
+                            && extract_bearer_token(&request)
+                                .is_some_and(|token| verify_admin_jwt(&token, &jwt_secret).is_ok());
                         let response_json =
                             (|| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                                 let tx: Transaction = serde_json::from_str(&body)?;
+                                if matches!(
+                                    tx.payload,
+                                    crate::types::TransactionPayload::ValidatorSetChange { .. }
+                                ) && !operator
+                                {
+                                    return Err("validator-set changes need the operator's \
+                                         loopback admin token"
+                                        .into());
+                                }
+                                let hash = hex::encode(tx.hash);
                                 runtime.submit_transaction(tx)?;
-                                Ok(serde_json::json!({"status": "ok"}))
+                                Ok(serde_json::json!({"status": "ok", "tx_hash": hash}))
                             })();
                         let (status, body) = match response_json {
                             Ok(json) => (200, json.to_string()),

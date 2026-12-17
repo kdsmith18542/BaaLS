@@ -133,7 +133,13 @@ graph TD
 Canonical API routes are under `/api/v1/*` with legacy aliases preserved.
 
 - Read-only endpoints (health, blocks, account queries, read-only contract call) do not require a bearer token.
-- Mutating endpoints require a short-lived JWT obtained from `POST /auth/token` or `POST /api/v1/auth/token`.
+- `POST /api/v1/transactions` (and `/tx/submit`) accepts signed transactions from any client:
+  the signature, chain id, nonce, gas and balance are checked by the node, so no token is needed.
+  Deploy contracts with a signed `ContractDeploy` transaction; its receipt
+  (`GET /api/v1/transactions/{hash}/receipt`) carries `contract_address`. A `ValidatorSetChange`
+  still needs the operator's loopback JWT, and the ledger only applies one sent by a current
+  validator.
+- Other mutating endpoints require a short-lived JWT obtained from `POST /auth/token` or `POST /api/v1/auth/token`.
 - Mutating endpoints are restricted to loopback clients. The loopback-only oracle endpoints
   (`POST /api/v1/oracle/attest` and `POST /api/v1/oracle/checkpoint`) are exempt from JWT auth
   and rely on the loopback restriction plus the global rate limiter.

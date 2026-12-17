@@ -2,6 +2,15 @@
 
 ## [0.1.0] — Unreleased (pre-production)
 
+### Changed (2026-12-17 open transaction submission)
+- `POST /api/v1/transactions` accepts signed transactions from any client without an admin JWT,
+  so wallets and tools can deploy (`ContractDeploy`) and call contracts on a remote node. The
+  response includes `tx_hash`. Validator-set changes still require the operator's loopback JWT.
+
+### Fixed (2026-12-17)
+- The ledger applied a `ValidatorSetChange` from any sender; it now requires a current validator
+  (when a validator set exists), which also covers transactions gossiped by peers.
+
 ### Added (2026-12-16 contract value and events)
 - Contract calls move native value: a `ContractCall`'s `value` now reaches the called contract, `baals_call_contract` moves its `value` argument to the callee, and the new `baals_transfer_value` host function pays a wallet. `baals_get_call_value` reads the value received. All of a call's transfers apply only if it succeeds, and the ledger re-checks each against balances changed earlier in the block.
 - Contract events are broadcast on a new WebSocket channel, `contracts`, after each applied block (produced or received from peers), with the contract id, topic, data, transaction hash and block height.
